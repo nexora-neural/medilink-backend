@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -39,6 +39,9 @@ async def upload_patient_document(
     supersedes_id: Annotated[UUID | None, Form()] = None,
     correction_reason: Annotated[str | None, Form()] = None,
     stage_for_report: Annotated[bool, Form()] = False,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
 ):
     media_type = await _validate(request, file)
     if isinstance(media_type, JSONResponse):
@@ -56,6 +59,7 @@ async def upload_patient_document(
         supersedes_id=supersedes_id,
         correction_reason=correction_reason,
         stage_for_report=stage_for_report,
+        idempotency_key=idempotency_key,
     )
 
 
