@@ -79,6 +79,45 @@ async def prescription_grants(
     return list(result.all())
 
 
+async def patient_review_consultation_ids(
+    session: AsyncSession,
+    *,
+    actor_id: UUID,
+    patient_id: UUID,
+) -> list[UUID]:
+    """Find active consultation candidates for the existing locked access check.
+
+    A patient-source prescription intentionally has no consultation_id. The
+    doctor must still be in an active consultation created under the patient's
+    current prescriptions grant before writing a review. This query only finds
+    candidate IDs; ``require_prescription_access`` locks and revalidates the
+    grant, category, consultation, account and organization before authorizing.
+    """
+    statement = (
+        select(Consultation.id)
+        .join(AccessGrant, Consultation.grant_id == AccessGrant.id)
+        .join(GrantCategory, GrantCategory.grant_id == AccessGrant.id)
+        .where(
+            Consultation.patient_user_id == patient_id,
+            Consultation.doctor_user_id == actor_id,
+            Consultation.organization_id.is_not_distinct_from(AccessGrant.organization_id),
+            Consultation.started_at <= func.clock_timestamp(),
+            Consultation.ended_at.is_(None),
+            AccessGrant.patient_user_id == patient_id,
+            AccessGrant.professional_user_id == actor_id,
+            AccessGrant.status == "active",
+            AccessGrant.revoked_at.is_(None),
+            AccessGrant.starts_at <= func.clock_timestamp(),
+            AccessGrant.expires_at > func.clock_timestamp(),
+            AccessGrant.allow_consultation.is_(True),
+            GrantCategory.category == "prescriptions",
+        )
+        .order_by(Consultation.started_at.desc(), Consultation.id)
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def require_prescription_access(
     session: AsyncSession,
     *,

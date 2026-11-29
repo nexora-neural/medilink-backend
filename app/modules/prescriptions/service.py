@@ -5,10 +5,17 @@ from uuid import UUID
 
 from fastapi import Request
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.idempotency import (
+    IdempotencyConflict,
+    IdempotencyScope,
+    lock_and_replay,
+    request_digest,
+    save_success,
+)
 from app.modules.audit.service import append_event
 from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
@@ -19,7 +26,10 @@ from app.modules.organizations.models import (
     OrganizationMembership,
 )
 from app.modules.prescriptions import repository
-from app.modules.prescriptions.access import require_prescription_access
+from app.modules.prescriptions.access import (
+    patient_review_consultation_ids,
+    require_prescription_access,
+)
 from app.modules.prescriptions.core_models import (
     Medicine,
     Prescription,
@@ -28,7 +38,7 @@ from app.modules.prescriptions.core_models import (
     PrescriptionStatus,
 )
 from app.modules.prescriptions.lifecycle_models import PrescriptionLifecycleEvent
-from app.modules.prescriptions.review_models import PrescriptionReview
+from app.modules.prescriptions.review_models import PrescriptionReview, ReviewOutcome
 from app.modules.prescriptions.schemas import (
     MedicineInput,
     MedicinesRead,
@@ -38,6 +48,8 @@ from app.modules.prescriptions.schemas import (
     PrescriptionInput,
     PrescriptionIssueContent,
     PrescriptionItemInput,
+    PrescriptionReviewInput,
+    PrescriptionReviewsRead,
 )
 from app.modules.profiles.models import ProfessionalProfile
 
@@ -187,6 +199,175 @@ def forbidden(request: Request) -> AuthenticationError:
             "request_id": request.state.request_id,
         },
     )
+
+
+async def review_patient_evidence(
+    *,
+    session: AsyncSession,
+    user: User,
+    request: Request,
+    prescription_id: UUID,
+    payload: PrescriptionReviewInput,
+    idempotency_key: str,
+) -> PrescriptionReviewsRead:
+    """Append a doctor review without promoting patient evidence to an order.
+
+    A required idempotency key distinguishes network retries from intentional
+    follow-up reviews, which must use a new key.
+    """
+    request_id = getattr(request.state, "request_id", "")
+    try:
+        prescription = await repository.lock_prescription(session, prescription_id)
+        if prescription is None:
+            raise confirmation_error(
+                request, 404, "RESOURCE_NOT_FOUND", "Prescription not found."
+            )
+
+        # Conceal whether a prescription exists from actors who cannot see it.
+        # A doctor with read access but no active consultation gets 403 below,
+        # because visibility is established independently from write access.
+        try:
+            visible_source = await require_prescription_access(
+                session,
+                user=user,
+                request=request,
+                patient_id=prescription.patient_user_id,
+                clinical_write=False,
+            )
+        except AuthenticationError as exc:
+            if exc.status_code != 403:
+                raise
+            raise confirmation_error(
+                request, 404, "RESOURCE_NOT_FOUND", "Prescription not found."
+            ) from None
+        if visible_source != "doctor":
+            raise forbidden(request)
+
+        # The patient-source prescription deliberately carries no consultation
+        # reference. Resolve the doctor's current consultation through the
+        # matching patient-approved prescriptions grant, then recheck it with
+        # the shared locked authorization helper.
+        consultation_ids = await patient_review_consultation_ids(
+            session,
+            actor_id=user.id,
+            patient_id=prescription.patient_user_id,
+        )
+        authorized = False
+        for consultation_id in consultation_ids:
+            try:
+                source = await require_prescription_access(
+                    session,
+                    user=user,
+                    request=request,
+                    patient_id=prescription.patient_user_id,
+                    consultation_id=consultation_id,
+                    clinical_write=True,
+                )
+            except AuthenticationError as exc:
+                if exc.status_code != 403:
+                    raise
+                continue
+            if source == "doctor":
+                authorized = True
+                break
+        if not authorized:
+            raise forbidden(request)
+
+        scope = IdempotencyScope(
+            "user",
+            user.id,
+            "reviewPatientPrescriptionEvidence",
+            str(prescription.id),
+            idempotency_key,
+        )
+        digest = request_digest(payload.model_dump(mode="json"))
+        try:
+            previous = await lock_and_replay(session, scope, digest, _fetch_idempotency_one)
+        except IdempotencyConflict:
+            raise confirmation_error(
+                request,
+                409,
+                "IDEMPOTENCY_CONFLICT",
+                "This key was used with a different request.",
+            ) from None
+        if previous is not None:
+            result = PrescriptionReviewsRead.model_validate(previous["response_body"])
+            await session.commit()
+            return result
+
+        source = getattr(prescription.source, "value", prescription.source)
+        prescription_status = getattr(prescription.status, "value", prescription.status)
+        if (
+            source != "patient"
+            or prescription_status != PrescriptionStatus.ACTIVE
+            or prescription.issued_at is None
+            or prescription.prescriber_user_id is not None
+            or prescription.consultation_id is not None
+            or prescription.review_status == PrescriptionReviewStatus.NOT_APPLICABLE
+        ):
+            raise confirmation_error(
+                request,
+                409,
+                "INVALID_STATE",
+                "Only confirmed patient-added evidence can be reviewed.",
+            )
+
+        previous_version = prescription.version
+        previous_review_status = getattr(
+            prescription.review_status,
+            "value",
+            prescription.review_status,
+        )
+        now = await session.scalar(select(func.clock_timestamp()))
+        review = PrescriptionReview(
+            prescription_id=prescription.id,
+            reviewer_user_id=user.id,
+            outcome=ReviewOutcome(payload.outcome),
+            notes=payload.notes,
+            reviewed_at=now,
+        )
+        session.add(review)
+        prescription.review_status = PrescriptionReviewStatus(payload.outcome)
+        prescription.reviewed_by = user.id
+        prescription.reviewed_at = now
+        prescription.updated_at = now
+        prescription.version += 1
+        await session.flush()
+
+        await append_event(
+            session,
+            actor_user_id=user.id,
+            action="prescription.evidence.reviewed",
+            target_type="prescriptions",
+            target_id=prescription.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={
+                "source": "patient",
+                "previous_status": previous_review_status,
+                "status": payload.outcome,
+                "previous_version": previous_version,
+                "new_version": prescription.version,
+            },
+        )
+
+        result = PrescriptionReviewsRead.model_validate(review)
+        await save_success(
+            session,
+            scope,
+            digest,
+            201,
+            result.model_dump(mode="json"),
+        )
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def _fetch_idempotency_one(db, statement, **params):
+    return (await db.execute(text(statement), params)).mappings().first()
 
 
 async def require_medicine_reader(

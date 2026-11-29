@@ -33,6 +33,8 @@ from app.modules.prescriptions.schemas import (
     PrescriptionOcrRetryInput,
     PrescriptionReasonInput,
     PrescriptionVersionInput,
+    PrescriptionReviewInput,
+    PrescriptionReviewsRead,
 )
 
 router = APIRouter(tags=["Prescriptions"])
@@ -394,6 +396,60 @@ def _reject_unknown_query(request: Request, allowed: set[str]) -> None:
             "Invalid request input.",
             {"query": ["Unknown query parameter."]},
         )
+
+
+@router.post(
+    "/prescriptions/{prescription_id}/reviews",
+    operation_id="medilink_050",
+    response_model=PrescriptionReviewsRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Review patient-added evidence",
+    description=(
+        "Verified doctors with a current prescriptions category grant may review "
+        "confirmed patient-added evidence during an active patient-approved "
+        "consultation. The review is append-only, preserves the patient source, "
+        "and never issues an order or authorizes dispensing. A required "
+        "Idempotency-Key safely replays retries; use a new key for a follow-up review."
+    ),
+    dependencies=[Depends(require_authenticated_rate_limit)],
+    responses={
+        code: {"model": ClinicalWriteErrorResponse, "description": description}
+        for code, description in {
+            400: "Invalid action or malformed request",
+            401: "Missing or invalid identity",
+            403: "Permission denied or inactive verification/account/organization",
+            404: "Prescription absent or not visible",
+            409: "Prescription state conflict or idempotency key reused with a different request",
+            422: "Review input validation failed",
+            429: "Authenticated request quota exceeded",
+            500: "Unexpected failure with safe request_id",
+            503: "Authentication or rate-limit service unavailable",
+        }.items()
+    },
+)
+async def review_patient_prescription_evidence(
+    prescription_id: UUID,
+    payload: PrescriptionReviewInput,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    current_user: UserDep,
+    idempotency_key: Annotated[
+        str, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ],
+) -> PrescriptionReviewsRead:
+    """Record a doctor's review without changing the patient's source data."""
+    _reject_unknown_query(request, set())
+    result = await service.review_patient_evidence(
+        session=session,
+        user=current_user,
+        request=request,
+        prescription_id=prescription_id,
+        payload=payload,
+        idempotency_key=idempotency_key,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.post(
