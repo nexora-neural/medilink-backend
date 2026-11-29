@@ -171,6 +171,10 @@ async def lock_correction_request(db, correction_id: UUID):
     return await db.scalar(
         select(RecordCorrectionsModel)
         .where(RecordCorrectionsModel.id == correction_id)
+        # A caller may have loaded this row before waiting on another row lock.
+        # Refresh from the database after this lock is acquired so its status
+        # reflects any decision committed while it was waiting.
+        .execution_options(populate_existing=True)
         .with_for_update()
     )
 
