@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.service import append_event
+from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.organizations.models import Organization, OrganizationMembership
@@ -41,6 +42,16 @@ def _error(request: Request, status: int, code: str, message: str) -> Authentica
             "field_errors": {},
             "request_id": getattr(request.state, "request_id", ""),
         },
+    )
+
+
+def _is_same_evidence(document: Document, previous: tuple[str | None, str, int]) -> bool:
+    previous_sha256, previous_filename, previous_byte_size = previous
+    if document.sha256 is not None and previous_sha256 is not None:
+        return document.sha256.casefold() == previous_sha256.casefold()
+    return (
+        document.original_filename.casefold() == previous_filename.casefold()
+        and document.byte_size == previous_byte_size
     )
 
 
@@ -249,10 +260,30 @@ async def submit_application(
             if organization is None:
                 raise _error(request, 404, "RESOURCE_NOT_FOUND", "Organization not found.")
 
+        submitted_evidence: list[Document] = []
         for document_id in payload.evidence_document_ids:
             evidence = await repository.get_owned_evidence(db, document_id, user.id)
             if evidence is None:
                 raise _error(request, 404, "RESOURCE_NOT_FOUND", "Verification evidence not found.")
+            submitted_evidence.append(evidence)
+
+        latest_application = existing[0] if existing else None
+        if latest_application is not None and latest_application.status == "more_info_requested":
+            previous_evidence = await repository.get_application_evidence_metadata(
+                db, latest_application.id
+            )
+            has_additional_evidence = any(
+                not any(_is_same_evidence(document, previous) for previous in previous_evidence)
+                for document in submitted_evidence
+            )
+            if not has_additional_evidence:
+                raise _error(
+                    request,
+                    409,
+                    "INVALID_STATE",
+                    "Please upload at least one additional evidence document "
+                    "requested by the reviewer before resubmitting.",
+                )
 
         application = VerificationApplication(
             user_id=user.id,

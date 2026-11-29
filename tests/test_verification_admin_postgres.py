@@ -1,5 +1,6 @@
 """ML-48 integration checks against a separately provisioned PostgreSQL database."""
 
+import hashlib
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,6 +111,23 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
             self.session.add(UserRole(user_id=user.id, role_id=self.roles[role]))
             await self.session.flush()
         return user
+
+    async def _create_verification_evidence(self, filename, content):
+        document = Document(
+            owner_user_id=self.applicant.id,
+            uploaded_by=self.applicant.id,
+            patient_user_id=None,
+            source=RecordSource.DOCTOR,
+            document_type="verification_evidence",
+            original_filename=filename,
+            storage_key=f"test/{uuid4()}",
+            media_type="application/pdf",
+            byte_size=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+        )
+        self.session.add(document)
+        await self.session.flush()
+        return document
 
     async def test_verification_pdf_owner_and_cross_user_download(self):
         other = await self._create_user("PV07 synthetic other applicant")
@@ -335,6 +353,115 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
         self.actor = other_user
         denied = await self.client.get(f"/api/v1/documents/{evidence.id}")
         self.assertEqual(denied.status_code, 404, denied.text)
+
+    async def test_more_info_resubmission_requires_new_evidence_and_preserves_history(self):
+        original_content = b"%PDF-1.4\nML-269 original synthetic evidence\n%%EOF\n"
+        additional_content = b"%PDF-1.4\nML-269 requested synthetic evidence\n%%EOF\n"
+        original = await self._create_verification_evidence(
+            "ML51-QA-Original-Evidence.pdf", original_content
+        )
+        self.session.add(
+            VerificationApplicationDocument(
+                application_id=self.application.id,
+                document_id=original.id,
+                attached_by=self.applicant.id,
+            )
+        )
+        await self.session.flush()
+
+        decision = await self.client.post(
+            f"{BASE_PATH}/{self.application_id}/decision",
+            json={
+                "status": "more_info_requested",
+                "reason": "Please upload ML51-QA-Additional-Evidence.pdf.",
+            },
+        )
+        self.assertEqual(decision.status_code, 201, decision.text)
+        self.assertEqual(decision.json()["status"], "more_info_requested")
+
+        # Re-uploading the original PDF creates a new document ID, but the digest
+        # proves that it is still the same evidence and must not satisfy the request.
+        duplicate_original = await self._create_verification_evidence(
+            "ML51-QA-Original-Evidence.pdf", original_content
+        )
+        duplicate_original_id = duplicate_original.id
+        await self.session.commit()
+        self.actor = self.applicant
+        rejected = await self.client.post(
+            "/api/v1/verification-applications",
+            json={
+                "role": "doctor",
+                "registration_number": "SLMC-ML48-TEST",
+                "evidence_document_ids": [str(duplicate_original_id)],
+            },
+        )
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(rejected.json()["code"], "INVALID_STATE")
+        self.assertIn("additional evidence", rejected.json()["message"].lower())
+
+        await self.session.refresh(self.application)
+        await self.session.refresh(self.profile)
+        await self.session.refresh(self.applicant)
+        self.assertEqual(self.application.status, "more_info_requested")
+        self.assertEqual(self.profile.verification_status, "more_info_requested")
+        own_after_rejection = await self.client.get("/api/v1/me/verification-applications")
+        self.assertEqual(own_after_rejection.status_code, 200, own_after_rejection.text)
+        self.assertEqual(own_after_rejection.json()["total"], 1)
+        self.assertEqual(own_after_rejection.json()["items"][0]["status"], "more_info_requested")
+        self.assertEqual(
+            await self.session.scalar(
+                select(AuditEvent.id).where(
+                    AuditEvent.action == "verification_application.submitted",
+                    AuditEvent.target_id == self.application_id,
+                )
+            ),
+            None,
+        )
+
+        # Model a separate committed upload request after the rejection.
+        additional = await self._create_verification_evidence(
+            "ML51-QA-Additional-Evidence.pdf", additional_content
+        )
+        accepted = await self.client.post(
+            "/api/v1/verification-applications",
+            json={
+                "role": "doctor",
+                "registration_number": "SLMC-ML48-TEST",
+                "evidence_document_ids": [str(duplicate_original_id), str(additional.id)],
+            },
+        )
+        self.assertEqual(accepted.status_code, 201, accepted.text)
+        self.assertEqual(accepted.json()["status"], "pending")
+        self.assertEqual(
+            accepted.json()["evidence_document_ids"],
+            [str(duplicate_original_id), str(additional.id)],
+        )
+
+        await self.session.refresh(self.application)
+        await self.session.refresh(self.profile)
+        self.assertEqual(self.application.status, "more_info_requested")
+        self.assertEqual(self.profile.verification_status, "pending")
+        decisions = await self.session.scalars(
+            select(VerificationDecision).where(
+                VerificationDecision.application_id == self.application_id
+            )
+        )
+        self.assertEqual(len(decisions.all()), 1)
+        own_after_resubmission = await self.client.get("/api/v1/me/verification-applications")
+        self.assertEqual(own_after_resubmission.status_code, 200, own_after_resubmission.text)
+        self.assertEqual(own_after_resubmission.json()["total"], 2)
+        listed_by_id = {item["id"]: item for item in own_after_resubmission.json()["items"]}
+        self.assertEqual(listed_by_id[accepted.json()["id"]]["status"], "pending")
+        self.assertEqual(listed_by_id[str(self.application_id)]["status"], "more_info_requested")
+        self.assertEqual(
+            await self.session.scalar(
+                select(AuditEvent.id).where(
+                    AuditEvent.action == "verification_application.submitted",
+                    AuditEvent.target_id == accepted.json()["id"],
+                )
+            ) is not None,
+            True,
+        )
 
     async def test_rejected_applicant_remains_without_role_and_cannot_use_clinical_flow(self):
         response = await self.client.post(

@@ -1595,7 +1595,7 @@
           "Verification"
         ],
         "summary": "Submit verification application",
-        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation.",
+        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation. After the latest application is marked more_info_requested, resubmission requires at least one evidence file with content not already attached to that application. Otherwise the API returns 409 INVALID_STATE and leaves the application in more_info_requested. A successful resubmission creates a pending application and retains the prior review history.",
         "security": [
           {
             "FirebaseBearer": []
