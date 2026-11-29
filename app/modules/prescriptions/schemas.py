@@ -219,6 +219,30 @@ class PrescriptionReviewRead(BaseModel):
     reviewed_at: datetime
 
 
+class PrescriptionReviewInput(BaseModel):
+    """A doctor's append-only review of confirmed patient-added evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["reviewed", "approved", "needs_clarification", "not_accepted"]
+    # Pydantic keeps an omitted optional field absent in the JSON schema while
+    # still rejecting an explicit JSON null, matching the approved contract.
+    notes: str = Field(default=None, max_length=2000)
+
+
+class PrescriptionReviewsRead(BaseModel):
+    """One persisted review event returned by the review action."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: UUID
+    prescription_id: UUID
+    reviewer_user_id: UUID
+    outcome: Literal["reviewed", "approved", "needs_clarification", "not_accepted"]
+    notes: str | None = None
+    reviewed_at: datetime
+
+
 class PrescriptionDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

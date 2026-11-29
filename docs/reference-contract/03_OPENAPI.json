@@ -6439,7 +6439,7 @@
           "Prescriptions"
         ],
         "summary": "Review patient-added evidence",
-        "description": "Allowed actor: Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Original evidence visible under prescription grant. Never changes source or grants dispensing. An explicit approved outcome sets review_status to approved and is the only outcome shown as Doctor Approved; reviewed alone is not approval. Source remains patient and review does not authorize dispensing.",
+        "description": "Allowed actor: Verified Doctor with a current prescriptions category grant and an active patient-approved consultation. Reviews only confirmed active patient-source evidence. Original evidence is visible under the prescription grant. The review is append-only and updates the latest review status, reviewer and time atomically. An explicit approved outcome sets review_status to approved and is the only outcome shown as Doctor Approved; reviewed alone is not approval. Source remains patient; review never issues an order or authorizes dispensing. This operation has no Idempotency-Key; every accepted request creates a new review event.",
         "security": [
           {
             "FirebaseBearer": []
@@ -6497,7 +6497,7 @@
             }
           },
           "409": {
-            "description": "State conflict, stale version, duplicate or idempotency mismatch",
+            "description": "Prescription state conflict. This operation has no Idempotency-Key, so idempotency mismatch is not applicable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6535,9 +6535,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Authentication or rate-limit service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
-        "x-allowed-actors": "Verified Doctor: current category grant; clinical writes also require patient-approved consultation",
+        "x-allowed-actors": "Verified Doctor: current prescriptions category grant and active patient-approved consultation",
         "parameters": [
           {
             "name": "prescription_id",

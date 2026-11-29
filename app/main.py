@@ -117,6 +117,21 @@ async def fhir_export_error_handler(request: Request, exc: FhirExportError) -> J
 async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Return fixed messages using declared body, query and path field names."""
     route = request.scope.get("route")
+    if (
+        getattr(route, "path", None)
+        == "/prescriptions/{prescription_id}/reviews"
+        and any(error.get("type") == "json_invalid" for error in exc.errors())
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "INVALID_REQUEST",
+                "message": "Request body must contain valid JSON.",
+                "field_errors": {"request": ["Invalid JSON body."]},
+                "request_id": request.state.request_id,
+            },
+        )
+
     body_field = getattr(route, "body_field", None)
     field_info = getattr(body_field, "field_info", None)
     body_model = getattr(field_info, "annotation", None)
