@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, literal, select, union_all
+from sqlalchemy import Text, cast, func, literal, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.clinical_records.models import (
@@ -10,6 +10,7 @@ from app.modules.clinical_records.models import (
     ClinicalNotesModel,
     ConditionsModel,
     DiagnosesModel,
+    RecordCorrectionsModel,
 )
 from app.modules.clinical_records.schemas import ClinicalInput, ClinicalListQuery
 from app.modules.consent.models import AccessGrant, GrantCategory
@@ -24,6 +25,17 @@ TABLES = {
     "allergy": (AllergiesModel, "allergen", "recorded_at", "reaction"),
     "note": (ClinicalNotesModel, "note_type", "recorded_at", "note_text"),
 }
+
+CORRECTION_TARGETS = {
+    "condition": "condition_id",
+    "diagnosis": "diagnosis_id",
+    "allergy": "allergy_id",
+    "note": "clinical_note_id",
+}
+
+
+async def fetch_one(db: AsyncSession, sql: str, **params):
+    return (await db.execute(text(sql), params)).mappings().one_or_none()
 
 
 def records_query():
@@ -58,6 +70,158 @@ async def find_record(db: AsyncSession, record_id: UUID):
     # UUIDs are generated independently in the typed tables. Never guess if a
     # corrupt/imported fixture happens to reuse an ID across two record types.
     return rows[0] if len(rows) == 1 else None
+
+
+async def lock_record(db: AsyncSession, record_id: UUID):
+    record = await find_record(db, record_id)
+    if record is None:
+        return None
+    model = TABLES[record["type"]][0]
+    return await db.scalar(select(model).where(model.id == record_id).with_for_update())
+
+
+def record_projection(row, kind: str):
+    _, title_field, timestamp_field, description_field = TABLES[kind]
+    return {
+        "id": row.id,
+        "patient_user_id": row.patient_user_id,
+        "consultation_id": row.consultation_id,
+        "type": kind,
+        "title": getattr(row, title_field),
+        "description": getattr(row, description_field),
+        "clinical_code": row.clinical_code,
+        "source": row.source,
+        "recorded_by": row.recorded_by,
+        "organization_id": row.organization_id,
+        "status": row.status,
+        "recorded_at": getattr(row, timestamp_field),
+        "created_at": row.created_at,
+        "supersedes_id": row.supersedes_id,
+        "correction_reason": row.correction_reason,
+    }
+
+
+async def history_records(db: AsyncSession, record_id: UUID, page: int, page_size: int):
+    record = await find_record(db, record_id)
+    if record is None:
+        return None
+    model = TABLES[record["type"]][0]
+
+    # Walk to the lineage root first, then collect each descendant. Track seen
+    # IDs so malformed imported cycles cannot make this traversal loop forever.
+    root_id = record_id
+    ancestor_ids = {root_id}
+    while True:
+        row = await db.scalar(select(model).where(model.id == root_id))
+        parent_id = row.supersedes_id if row is not None else None
+        if parent_id is None or parent_id in ancestor_ids:
+            break
+        parent = await db.scalar(select(model).where(model.id == parent_id))
+        if parent is None:
+            break
+        root_id = parent_id
+        ancestor_ids.add(root_id)
+
+    lineage_ids = [root_id]
+    frontier = [root_id]
+    seen_descendants = {root_id}
+    while frontier:
+        children = list(
+            (
+                await db.scalars(
+                    select(model)
+                    .where(model.supersedes_id.in_(frontier))
+                    .order_by(model.created_at, model.id)
+                )
+            ).all()
+        )
+        frontier = [row.id for row in children if row.id not in seen_descendants]
+        seen_descendants.update(frontier)
+        lineage_ids.extend(frontier)
+
+    total = len(lineage_ids)
+    offset = (page - 1) * page_size
+    page_ids = lineage_ids[offset : offset + page_size]
+    rows_by_id = {
+        row.id: row for row in (await db.scalars(select(model).where(model.id.in_(page_ids)))).all()
+    }
+    rows = [rows_by_id[row_id] for row_id in page_ids if row_id in rows_by_id]
+    return {
+        "items": [record_projection(row, record["type"]) for row in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+    }
+
+
+async def create_correction_request(db, record, actor_id: UUID, reason: str):
+    kind = record["type"]
+    row = RecordCorrectionsModel(
+        **{CORRECTION_TARGETS[kind]: record["id"]},
+        requested_by=actor_id,
+        reason=reason,
+        request_status="open",
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def lock_correction_request(db, correction_id: UUID):
+    return await db.scalar(
+        select(RecordCorrectionsModel)
+        .where(RecordCorrectionsModel.id == correction_id)
+        # A caller may have loaded this row before waiting on another row lock.
+        # Refresh from the database after this lock is acquired so its status
+        # reflects any decision committed while it was waiting.
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    )
+
+
+async def find_correction_request(db, correction_id: UUID):
+    return await db.scalar(
+        select(RecordCorrectionsModel).where(RecordCorrectionsModel.id == correction_id)
+    )
+
+
+async def has_open_correction_request(db, record_id: UUID, kind: str):
+    column = getattr(RecordCorrectionsModel, CORRECTION_TARGETS[kind])
+    return (
+        await db.scalar(
+            select(RecordCorrectionsModel.id)
+            .where(column == record_id, RecordCorrectionsModel.request_status == "open")
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def correction_target(correction: RecordCorrectionsModel):
+    targets = [
+        (kind, getattr(correction, column))
+        for kind, column in CORRECTION_TARGETS.items()
+        if getattr(correction, column) is not None
+    ]
+    return targets[0] if len(targets) == 1 else None
+
+
+async def list_correction_requests(db, record_id: UUID, kind: str, page: int, page_size: int):
+    column = getattr(RecordCorrectionsModel, CORRECTION_TARGETS[kind])
+    filters = [column == record_id]
+    total = await db.scalar(
+        select(func.count()).select_from(RecordCorrectionsModel).where(*filters)
+    )
+    rows = (
+        await db.scalars(
+            select(RecordCorrectionsModel)
+            .where(*filters)
+            .order_by(RecordCorrectionsModel.created_at.desc(), RecordCorrectionsModel.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return {"items": rows, "page": page, "page_size": page_size, "total": total or 0}
 
 
 async def list_records(db: AsyncSession, patient_id: UUID, query: ClinicalListQuery):

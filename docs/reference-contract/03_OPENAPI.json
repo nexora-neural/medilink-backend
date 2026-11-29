@@ -3659,7 +3659,7 @@
           "Clinical records"
         ],
         "summary": "Create corrected version",
-        "description": "Allowed actor: Patient: own record for own self-reported record; Verified Doctor: current category grant; clinical writes also require patient-approved consultation for own authored record. Reason required; preserve original and link supersedes_id. Doctor cannot correct another author. Record/source cannot be promoted by correction.",
+        "description": "Allowed actor: Patient: own active patient-source condition/allergy; Verified Doctor: own authored record with current history_allergies grant, active organization membership when applicable, and an active matching consultation. Preserve original content and source; append a same-type linked version and mark the predecessor superseded. Same Idempotency-Key and body replays 201; changed body with that key returns 409 IDEMPOTENCY_CONFLICT.",
         "security": [
           {
             "FirebaseBearer": []
@@ -3755,6 +3755,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Rate limiting service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record for own self-reported record; Verified Doctor: current category grant; clinical writes also require patient-approved consultation for own authored record",
@@ -3766,6 +3776,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
             }
           }
         ],
@@ -3788,7 +3808,7 @@
           "Clinical records"
         ],
         "summary": "Read version history",
-        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation. ",
+        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; no consultation is required to read. Returns the complete linked version lineage when requested by any version ID, oldest first, with bounded pagination.",
         "security": [
           {
             "FirebaseBearer": []
@@ -3877,6 +3897,16 @@
           },
           "500": {
             "description": "Unexpected failure with safe request_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Rate limiting service unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -4887,7 +4917,7 @@
           "Clinical records"
         ],
         "summary": "Flag incorrect professional entry",
-        "description": "Allowed actor: Patient: own record. ",
+        "description": "Allowed actor: owner Patient, for an active doctor-source record. At most one open request per record. Same Idempotency-Key and body replays 201; changed body with that key returns 409 IDEMPOTENCY_CONFLICT.",
         "security": [
           {
             "FirebaseBearer": []
@@ -4983,6 +5013,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Rate limiting service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record",
@@ -4994,6 +5034,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
             }
           }
         ],
@@ -5014,7 +5064,7 @@
           "Clinical records"
         ],
         "summary": "List correction requests",
-        "description": "Allowed actor: Patient: own record or original author Doctor. ",
+        "description": "Allowed actor: Patient: own record or original Verified Doctor with current history_allergies grant. Page/page_size are bounded.",
         "security": [
           {
             "FirebaseBearer": []
@@ -5110,6 +5160,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Rate limiting service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record or original author Doctor",
@@ -5152,7 +5212,7 @@
           "Clinical records"
         ],
         "summary": "Resolve correction request",
-        "description": "Allowed actor: Original author Doctor with active consent. Decision reason and replacement linkage require DB extension. Acceptance does not overwrite original.",
+        "description": "Allowed actor: original Verified Doctor with current history_allergies grant. Only open requests may be decided. An optional replacement is valid only for an accepted decision and must be a same-patient, same-type linked version by the same author. The original record content is never overwritten. Same Idempotency-Key and body replays 201; changed body with that key returns 409 IDEMPOTENCY_CONFLICT.",
         "security": [
           {
             "FirebaseBearer": []
@@ -5248,6 +5308,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Rate limiting service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Original author Doctor with active consent",
@@ -5259,6 +5329,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
             }
           }
         ],

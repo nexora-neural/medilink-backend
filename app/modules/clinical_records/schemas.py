@@ -65,6 +65,78 @@ class ClinicalRecordReadPage(BaseModel):
     total: int
 
 
+class ClinicalVersionInput(ClinicalInput):
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls, value):
+        if not value.strip():
+            raise ValueError("A nonblank reason is required.")
+        return value.strip()
+
+
+class ReasonInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls, value):
+        if not value.strip():
+            raise ValueError("A nonblank reason is required.")
+        return value.strip()
+
+
+class CorrectionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_status: Literal["accepted", "rejected", "resolved"]
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    replacement_record_id: UUID | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls, value):
+        if not value.strip():
+            raise ValueError("A nonblank reason is required.")
+        return value.strip()
+
+
+class RecordCorrectionsRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    condition_id: UUID | None = None
+    diagnosis_id: UUID | None = None
+    allergy_id: UUID | None = None
+    clinical_note_id: UUID | None = None
+    requested_by: UUID
+    reason: str
+    request_status: Literal["open", "accepted", "rejected", "resolved"]
+    reviewed_by: UUID | None = None
+    reviewed_at: AwareDatetime | None = None
+    resolution_reason: str | None = None
+    replacement_record_type: ClinicalType | None = None
+    replacement_record_id: UUID | None = None
+    created_at: AwareDatetime
+
+
+class RecordCorrectionsReadPage(BaseModel):
+    items: list[RecordCorrectionsRead]
+    page: int
+    page_size: int
+    total: int
+
+
+class ClinicalHistoryPageQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: int = Field(default=1, ge=1, le=2147483647)
+    page_size: int = Field(default=20, ge=1, le=100)
+
+
 class ClinicalListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
