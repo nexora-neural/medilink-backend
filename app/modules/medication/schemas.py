@@ -174,3 +174,45 @@ class ScheduleErrorResponse(BaseModel):
     message: str
     field_errors: dict[str, list[str]]
     request_id: str
+
+
+class DoseResponseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    response: Literal["taken", "skipped"]
+    reported_taken_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def validate_response(self):
+        if (self.response == "taken") != (self.reported_taken_at is not None):
+            raise ValueError("Taken requires reported_taken_at; skipped must not include it.")
+        return self
+
+
+class DoseCorrectionInput(DoseResponseInput):
+    correction_reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("correction_reason")
+    @classmethod
+    def validate_reason(cls, value):
+        if not value.strip():
+            raise ValueError("A correction reason is required.")
+        return value.strip()
+
+
+class MedicationLogsRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    dose_occurrence_id: UUID
+    response: Literal["taken", "skipped"]
+    reported_taken_at: datetime | None
+    recorded_by: UUID
+    recorded_at: datetime
+    correction_of_id: UUID | None
+    correction_reason: str | None
+
+
+class MedicationLogsReadPage(BaseModel):
+    items: list[MedicationLogsRead]
+    page: int
+    page_size: int
+    total: int

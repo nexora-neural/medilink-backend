@@ -517,3 +517,133 @@ async def change_status(session, actor, schedule_id, expected_version, payload, 
     except Exception:
         await session.rollback()
         raise
+
+
+async def write_response(session, actor, occurrence_id, log_id, payload, key, request_id, raw_body):
+    from app.core.idempotency import (
+        IdempotencyConflict,
+        IdempotencyScope,
+        lock_and_replay,
+        request_digest,
+        save_success,
+    )
+    from app.modules.measurements.repository import fetch_one
+    from app.modules.medication.schemas import MedicationLogsRead
+
+    try:
+        if log_id is not None:
+            old = await session.get(MedicationLog, log_id)
+            if old is None:
+                missing()
+            occurrence_id = old.dose_occurrence_id
+        occurrence_ref = await session.get(DoseOccurrence, occurrence_id)
+        if occurrence_ref is None:
+            missing()
+        schedule, item, _ = await owned_context(session, occurrence_ref.schedule_id, actor.id)
+        operation = "medilink_075" if log_id else "medilink_074"
+        scope = IdempotencyScope("user", actor.id, operation, str(log_id or occurrence_id), key)
+        digest = request_digest(raw_body)
+        try:
+            previous = await lock_and_replay(session, scope, digest, fetch_one)
+        except IdempotencyConflict as exc:
+            error(409, "IDEMPOTENCY_CONFLICT", str(exc))
+        if previous is not None:
+            result = MedicationLogsRead.model_validate(previous["response_body"])
+            await session.commit()
+            return result
+        occurrence = await repository.lock_occurrence(session, occurrence_id)
+        if occurrence is None or occurrence.schedule_id != schedule.id:
+            missing()
+        now = await session.scalar(select(func.clock_timestamp()))
+        if payload.reported_taken_at is not None and payload.reported_taken_at > now:
+            error(422, "VALIDATION_ERROR", "reported_taken_at cannot be in the future.")
+        if (
+            occurrence.status == DoseStatus.CANCELLED
+            or occurrence.scheduled_for > now
+            or item.is_prn
+        ):
+            error(409, "INVALID_STATE", "This dose occurrence cannot be reported.")
+        rows = (
+            await session.scalars(
+                select(MedicationLog).where(MedicationLog.dose_occurrence_id == occurrence_id)
+            )
+        ).all()
+        if log_id is None:
+            if rows:
+                error(409, "INVALID_STATE", "A response already exists; use a correction.")
+        else:
+            children = {row.correction_of_id for row in rows if row.correction_of_id is not None}
+            heads = [row for row in rows if row.id not in children]
+            if len(heads) != 1 or heads[0].id != log_id:
+                error(409, "STALE_VERSION", "Only the current response can be corrected.")
+        row = MedicationLog(
+            dose_occurrence_id=occurrence_id,
+            response=payload.response,
+            reported_taken_at=payload.reported_taken_at,
+            recorded_by=actor.id,
+            correction_of_id=log_id,
+            correction_reason=payload.correction_reason if log_id else None,
+        )
+        session.add(row)
+        occurrence.status = DoseStatus(payload.response)
+        occurrence.snoozed_until = None
+        await session.flush()
+        await append_event(
+            session,
+            action="medication_log.corrected" if log_id else "medication_log.created",
+            target_type="medication_log",
+            target_id=row.id,
+            actor_user_id=actor.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"dose_occurrence_id": str(occurrence_id)},
+        )
+        result = MedicationLogsRead.model_validate(row)
+        await save_success(session, scope, digest, 201, result.model_dump(mode="json"))
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def list_responses(session, actor, occurrence_id, page, page_size, request_id):
+    from app.modules.medication.schemas import MedicationLogsReadPage
+
+    try:
+        occurrence = await session.get(DoseOccurrence, occurrence_id)
+        if occurrence is None:
+            missing()
+        schedule = await session.get(MedicationSchedule, occurrence.schedule_id)
+        if schedule is None:
+            missing()
+        await read_access(session, actor, schedule.patient_user_id)
+        query = select(MedicationLog).where(MedicationLog.dose_occurrence_id == occurrence_id)
+        total = await session.scalar(
+            select(func.count())
+            .select_from(MedicationLog)
+            .where(MedicationLog.dose_occurrence_id == occurrence_id)
+        )
+        rows = (
+            await session.scalars(
+                query.order_by(MedicationLog.recorded_at.desc(), MedicationLog.id.desc())
+                .offset(min((page - 1) * page_size, 2**63 - 1))
+                .limit(page_size)
+            )
+        ).all()
+        result = MedicationLogsReadPage(items=rows, page=page, page_size=page_size, total=total)
+        await append_event(
+            session,
+            action="medication_log.listed",
+            target_type="dose_occurrence",
+            target_id=occurrence_id,
+            actor_user_id=actor.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"result_count": len(rows)},
+        )
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
