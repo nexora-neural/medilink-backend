@@ -212,6 +212,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `GET /api/v1/prescriptions/{prescription_id}` | Read prescription and provenance | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → PrescriptionDetail (200) |
 | `PUT /api/v1/prescriptions/{prescription_id}/draft` | Replace own draft | Patient: own record or owner Doctor | PrescriptionInput → PrescriptionDetail (200) |
 | `DELETE /api/v1/prescriptions/{prescription_id}/draft` | Delete own unreferenced draft | Patient: own record or owner Doctor | No body → No body (204) |
+| `POST /api/v1/prescriptions/{prescription_id}/discard` | Discard own unissued linked draft; retain history | Author Patient for own patient-source draft or current verified author Doctor for own doctor-source draft | ReasonInput → PrescriptionDraftDiscardRead (201) |
 | `POST /api/v1/prescriptions/{prescription_id}/confirm` | Confirm patient-added draft | Patient: own record | No body → PrescriptionDetail (200) |
 | `POST /api/v1/prescriptions/{prescription_id}/issue` | Issue doctor prescription | Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → PrescriptionDetail (200) |
 | `POST /api/v1/prescriptions/{prescription_id}/reviews` | Review patient-added evidence | Verified Doctor: current category grant; clinical writes also require patient-approved consultation | PrescriptionReviewInput → PrescriptionReviewsRead (201) |
@@ -2328,3 +2329,41 @@ The selector and client creation use the same server eligibility predicate. A la
   with a null reference; current detail/list responses read the persisted identity.
 - No database migration, ownership rule, request-consumption rule or notification
   deduplication change is introduced by this response extension.
+
+
+## ML-154 implementation — lifecycle and linked history
+
+The seven lifecycle/version routes are implemented as documented in
+[Prescription lifecycle](../api/prescription-lifecycle.md). Version input is a
+complete 1–100-item draft with a nonblank reason. Creation retains an existing
+predecessor without stopping it; explicit patient confirmation/doctor issue of
+the successor atomically supersedes that predecessor. Only explicit doctor
+reissue promotes patient evidence into a **separate** doctor-source draft.
+The original patient evidence keeps its source and verification state.
+
+An optional positive-integer `If-Match` protects each mutation. POST query fields
+are rejected; status retries are state-idempotent for the same actor/action/reason.
+The detail/history projection adds `lifecycle_events` (default empty) with
+private reason, actor, action, prior/current status/version, related prescription
+and timestamp. These fields are authorized clinical history, not generic audit
+metadata. The new prescription_lifecycle_events table retains action history.
+Only active orders can terminate; active/completed orders may create review-required
+linked drafts. Terminal/superseded records never reopen. History reads require
+current category read permission; doctor writes require current consultation
+permission. Review the explicit state matrix and stored-consultation requirement
+in the implementation notes when integrating the UI.
+
+
+## ML-154 PR82 — abandoned linked drafts
+
+`POST /api/v1/prescriptions/{prescription_id}/discard` retains an owned unissued
+linked draft as cancelled, with issued_at null and an appended private discard
+event/reason and generic audit. The original prescription is unchanged. A
+discarded row is excluded from pending-draft blocking and cannot be issued or
+confirmed. The response has only id (UUID), status (cancelled), and version
+(integer). Current author account/role and doctor verification are required;
+cleanup does not require live clinical consent because no patient clinical data
+is returned and no original clinical content is changed. Nonowners, including
+the patient owning a doctor's reissue evidence, cannot discard that doctor's
+draft. Optional If-Match and same-reason retry rules follow lifecycle writes.
+See [permissions, migration and tests](../api/prescription-lifecycle.md#pr82--discard-abandoned-linked-drafts).

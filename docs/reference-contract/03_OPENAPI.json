@@ -6668,7 +6668,7 @@
           "Prescriptions"
         ],
         "summary": "Create linked versions",
-        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses.",
+        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -6764,6 +6764,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation",
@@ -6776,6 +6786,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -6797,7 +6816,7 @@
           "Prescriptions"
         ],
         "summary": "Create linked renewals",
-        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses.",
+        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -6893,6 +6912,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation",
@@ -6905,6 +6934,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -6926,7 +6964,7 @@
           "Prescriptions"
         ],
         "summary": "Create linked reissues",
-        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses.",
+        "description": "Allowed actor: Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Returns new draft linked by previous_prescription_id; reason/action persisted. Doctor renewals/reissues require separate review and issue. Reissue of patient entry makes a separate doctor-source order. Issue version atomically supersedes predecessor and cancels obsolete future doses. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7022,6 +7060,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Patient: own record for patient-source versions only; Verified Doctor: current category grant; clinical writes also require patient-approved consultation",
@@ -7034,6 +7082,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -7055,7 +7112,7 @@
           "Prescriptions"
         ],
         "summary": "Cancel prescription",
-        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.",
+        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7151,6 +7208,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Owner Doctor with current consultation permission; Patient only for own patient-source personal record",
@@ -7163,6 +7230,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -7184,7 +7260,7 @@
           "Prescriptions"
         ],
         "summary": "Discontinue prescription",
-        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.",
+        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7280,6 +7356,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Owner Doctor with current consultation permission; Patient only for own patient-source personal record",
@@ -7292,6 +7378,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -7313,7 +7408,7 @@
           "Prescriptions"
         ],
         "summary": "Complete prescription",
-        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.",
+        "description": "Allowed actor: Owner Doctor with current consultation permission; Patient only for own patient-source personal record. Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs. ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7409,6 +7504,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-allowed-actors": "Owner Doctor with current consultation permission; Patient only for own patient-source personal record",
@@ -7421,6 +7526,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional positive version, bare or quoted; stale version returns 409."
           }
         ],
         "requestBody": {
@@ -7442,7 +7556,7 @@
           "Prescriptions"
         ],
         "summary": "Read linked prescription versions",
-        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation. ",
+        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation.  ML-154 implementation: retained private lifecycle_events in details/history; see docs/api/prescription-lifecycle.md for source permissions, states and retry behavior.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7531,6 +7645,16 @@
           },
           "500": {
             "description": "Unexpected failure with safe request_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Identity or quota store unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17206,6 +17330,161 @@
           }
         ]
       }
+    },
+    "/api/v1/prescriptions/{prescription_id}/discard": {
+      "post": {
+        "tags": [
+          "Prescriptions"
+        ],
+        "summary": "Discard an owned unissued linked prescription draft",
+        "description": "Retain the cancelled draft, items, reasons and audit; leave its predecessor unchanged. Owner cleanup only, with no clinical patient data in the result.",
+        "operationId": "medilink_discard_linked_prescription_draft",
+        "security": [
+          {
+            "FirebaseBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "prescription_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Prescription Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrescriptionReasonInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrescriptionDraftDiscardRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -20900,7 +21179,8 @@
             "minItems": 1,
             "items": {
               "$ref": "#/components/schemas/PrescriptionItemInput"
-            }
+            },
+            "maxItems": 100
           },
           "reason": {
             "type": "string",
@@ -20953,6 +21233,13 @@
             "items": {
               "$ref": "#/components/schemas/PrescriptionReviewsRead"
             }
+          },
+          "lifecycle_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrescriptionLifecycleRead"
+            },
+            "description": "Authorized retained private lifecycle reasons and action lineage; default empty."
           }
         },
         "required": [
@@ -23650,6 +23937,120 @@
           "reference"
         ],
         "title": "FhirReference"
+      },
+      "PrescriptionLifecycleRead": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prescription_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "related_prescription_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actor_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "previous_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "previous_version": {
+            "type": "integer"
+          },
+          "new_version": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "prescription_id",
+          "related_prescription_id",
+          "actor_user_id",
+          "action",
+          "reason",
+          "previous_status",
+          "status",
+          "previous_version",
+          "new_version",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "PrescriptionDraftDiscardRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "cancelled",
+            "title": "Status"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "version"
+        ],
+        "title": "PrescriptionDraftDiscardRead",
+        "description": "Owned draft cleanup result; no patient or medication data is returned."
+      },
+      "PrescriptionReasonInput": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "PrescriptionReasonInput"
       }
     }
   }
