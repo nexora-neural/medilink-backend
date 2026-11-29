@@ -904,6 +904,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             yield self.db
 
         async def test_user():
+            await self.db.refresh(self.doctor)
             return self.doctor
 
         app.dependency_overrides[get_session] = test_session
@@ -922,8 +923,11 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         ) as client:
             issue_url = f"/api/v1/prescriptions/{draft_id}/issue"
 
-            # Explicit POST issues the saved draft; no request body needed.
-            response = await client.post(issue_url)
+            stale = await client.post(issue_url, params={"expected_version": original_version + 1})
+            self.assertEqual(stale.status_code, 409, stale.text)
+
+            reviewed = {"expected_version": original_version}
+            response = await client.post(issue_url, params=reviewed)
             self.assertEqual(response.status_code, 200, response.text)
 
             issued = response.json()["prescription"]
@@ -931,8 +935,13 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             self.assertIsNotNone(issued["issued_at"])
             self.assertEqual(issued["version"], original_version + 1)
 
+            self.db.expire_all()
+            refreshed = await client.get(f"/api/v1/prescriptions/{draft_id}")
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertEqual(refreshed.json()["prescription"], issued)
+
             # Retrying must return the same issued state.
-            response = await client.post(issue_url)
+            response = await client.post(issue_url, params=reviewed)
             self.assertEqual(response.status_code, 200, response.text)
 
             retried = response.json()["prescription"]

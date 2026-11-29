@@ -356,12 +356,14 @@ async def issue_doctor_prescription(
     request: Request,
     session: SessionDep,
     current_user: UserDep,
+    expected_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> PrescriptionDetail:
     return await service.issue_prescription(
         session=session,
         user=current_user,
         request=request,
         prescription_id=prescription_id,
+        expected_version=expected_version,
     )
 
 
