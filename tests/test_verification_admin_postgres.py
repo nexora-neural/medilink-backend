@@ -119,17 +119,23 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
         self.session.add(other_application)
         await self.session.flush()
         docs = []
-        for owner, application in ((self.applicant, self.application), (other, other_application)):
+        owners_and_applications = (
+            (self.applicant, self.application, "applicant-one"),
+            (other, other_application, "applicant-two"),
+        )
+        pdf_by_storage_key = {}
+        for owner, application, label in owners_and_applications:
+            pdf = f"%PDF-1.4\nPV07 synthetic evidence for {label}\n%%EOF\n".encode()
             doc = Document(
                 owner_user_id=owner.id,
                 uploaded_by=owner.id,
                 patient_user_id=None,
                 source=RecordSource.DOCTOR,
                 document_type="verification_evidence",
-                original_filename="synthetic.pdf",
+                original_filename=f"{label}.pdf",
                 storage_key=f"test/{uuid4()}",
                 media_type="application/pdf",
-                byte_size=18,
+                byte_size=len(pdf),
             )
             self.session.add(doc)
             await self.session.flush()
@@ -139,32 +145,48 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
                 )
             )
             docs.append(doc)
+            pdf_by_storage_key[doc.storage_key] = pdf
         await self.session.flush()
-        pdf = b"%PDF-1.4\nPV07\n%%EOF"
         with TemporaryDirectory(prefix="pv07_") as directory:
-            path = Path(directory) / "synthetic.pdf"
-            path.write_bytes(pdf)
+            path_by_storage_key = {}
+            for index, (storage_key, pdf) in enumerate(pdf_by_storage_key.items()):
+                path = Path(directory) / f"synthetic-{index}.pdf"
+                path.write_bytes(pdf)
+                path_by_storage_key[storage_key] = path
             with patch(
-                "app.modules.documents.router.storage.get_download_path", return_value=path
+                "app.modules.documents.router.storage.get_download_path",
+                side_effect=path_by_storage_key.__getitem__,
             ) as storage:
                 for owner, outsider, doc in (
                     (self.applicant, other, docs[0]),
                     (other, self.applicant, docs[1]),
                 ):
                     self.actor = owner
+                    calls = storage.call_count
                     response = await self.client.get(f"/api/v1/documents/{doc.id}/content")
                     self.assertEqual(response.status_code, 200, response.text)
-                    self.assertEqual(response.content, pdf)
+                    self.assertEqual(response.content, pdf_by_storage_key[doc.storage_key])
+                    other_storage_key = next(
+                        key for key in pdf_by_storage_key if key != doc.storage_key
+                    )
+                    self.assertNotEqual(
+                        response.content,
+                        pdf_by_storage_key[other_storage_key],
+                    )
+                    self.assertEqual(storage.call_count, calls + 1)
+                    self.assertEqual(storage.call_args.args, (doc.storage_key,))
                     calls = storage.call_count
                     self.actor = outsider
                     response = await self.client.get(f"/api/v1/documents/{doc.id}/content")
                     self.assertEqual(response.status_code, 404, response.text)
-                    self.assertNotEqual(response.content, pdf)
                     self.assertEqual(storage.call_count, calls)
                 self.actor = self.reviewer
+                calls = storage.call_count
                 response = await self.client.get(f"/api/v1/documents/{docs[0].id}/content")
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.content, pdf)
+                self.assertEqual(response.content, pdf_by_storage_key[docs[0].storage_key])
+                self.assertEqual(storage.call_count, calls + 1)
+                self.assertEqual(storage.call_args.args, (docs[0].storage_key,))
 
     async def test_approve_persists_application_role_history_and_audit(self):
         response = await self.client.get(
