@@ -65,6 +65,7 @@ class ReportFailureTests(IsolatedAsyncioTestCase):
             status="active",
             source="patient",
             staged_report_request_id=None,
+            supersedes_id=None,
             storage_key="a" * 32,
             byte_size=4,
         )
