@@ -16,9 +16,13 @@ from app.modules.identity.models import User
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.medication import service
 from app.modules.medication.schemas import (
+    DoseCorrectionInput,
     DoseOccurrenceListQuery,
     DoseOccurrencesRead,
     DoseOccurrencesReadPage,
+    DoseResponseInput,
+    MedicationLogsRead,
+    MedicationLogsReadPage,
     ScheduleAction,
     ScheduleDetail,
     ScheduleDetailPage,
@@ -228,4 +232,74 @@ async def snooze_dose_occurrence(
         occurrence_id,
         payload,
         request.state.request_id,
+    )
+
+
+@router.post(
+    "/dose-occurrences/{occurrence_id}/responses",
+    response_model=MedicationLogsRead,
+    status_code=201,
+    operation_id="medilink_074",
+)
+async def post_dose_response(
+    occurrence_id: UUID,
+    payload: DoseResponseInput,
+    request: Request,
+    session: SessionDep,
+    current_user: UserDep,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+):
+    return await service.write_response(
+        session,
+        current_user,
+        occurrence_id,
+        None,
+        payload,
+        key,
+        request.state.request_id,
+        await request.json(),
+    )
+
+
+@router.post(
+    "/medication-logs/{log_id}/corrections",
+    response_model=MedicationLogsRead,
+    status_code=201,
+    operation_id="medilink_075",
+)
+async def correct_dose_response(
+    log_id: UUID,
+    payload: DoseCorrectionInput,
+    request: Request,
+    session: SessionDep,
+    current_user: UserDep,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+):
+    return await service.write_response(
+        session,
+        current_user,
+        None,
+        log_id,
+        payload,
+        key,
+        request.state.request_id,
+        await request.json(),
+    )
+
+
+@router.get(
+    "/dose-occurrences/{occurrence_id}/responses",
+    response_model=MedicationLogsReadPage,
+    operation_id="medilink_076",
+)
+async def list_dose_responses(
+    occurrence_id: UUID,
+    request: Request,
+    session: SessionDep,
+    current_user: UserDep,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    return await service.list_responses(
+        session, current_user, occurrence_id, page, page_size, request.state.request_id
     )
