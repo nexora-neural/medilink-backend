@@ -2367,3 +2367,40 @@ is returned and no original clinical content is changed. Nonowners, including
 the patient owning a doctor's reissue evidence, cannot discard that doctor's
 draft. Optional If-Match and same-reason retry rules follow lifecycle writes.
 See [permissions, migration and tests](../api/prescription-lifecycle.md#pr82--discard-abandoned-linked-drafts).
+
+
+## ML-143 correction upload retry contract
+
+- `POST /api/v1/patients/{patient_id}/documents` accepts an optional UUID
+  `Idempotency-Key` header. It is supported for owner-patient report replacement
+  uploads (`document_type=report`, no `supersedes_id`, `stage_for_report=false`),
+  and staged original-laboratory corrections (`stage_for_report=true`,
+  `supersedes_id` is the original document ID). Omit `upload_request_id`,
+  `verification_application_id` and `correction_reason` when using this contract.
+- Keys are scoped to the authenticated actor and correction document upload
+  operation. Current permissions and source-document state are checked before
+  replay; a key does not bypass verification, membership, ownership or expiry
+  checks for unrelated uploads.
+- Same key and fingerprint return the same active document with HTTP 201,
+  without writing another private file or `document.upload` audit event.
+  Fingerprints include file bytes, normalized filename, patient ID, document
+  type, media type, original document ID and staging mode.
+- Different content/context or an inactive saved document returns 409
+  `INVALID_STATE`. A malformed UUID or unsupported key context returns 422.
+  Requests without a key retain the existing upload behavior.
+- PostgreSQL transaction locks serialize concurrent same-key uploads. A lost
+  response can be retried with the same file/key. The frontend retains the
+  attempt, key and any staged document ID across network failures, HTTP 408
+  and HTTP 429. Respect rate limits before retrying.
+- Apply migration `57c8a3d81f37` before deploying this backend. It adds nullable
+  `documents.upload_fingerprint` (CHAR(64)); no document response fields change.
+  Deploy the backend and migration before the frontend retry update.
+- Regression checks: `tests/test_ml143_upload_idempotency.py` covers sequential
+  replay/conflict. `tests/test_ml143_upload_postgres.py` uses independent real
+  PostgreSQL sessions and actual temporary private files for patient/lab
+  concurrency, replay after a lost response, original-lab correction after
+  expiry, and denial of unrelated uploads with an expired request.
+- To run the PostgreSQL tests, set `ML143_TEST_DATABASE_URL` to a
+  `postgresql+asyncpg` test URL whose user can create schemas, then run
+  `python -m pytest tests/test_ml143_upload_postgres.py -q`. Tests create and
+  remove a random `ml143_test_*` schema. They do not edit existing app rows.

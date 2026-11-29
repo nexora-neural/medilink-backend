@@ -13300,7 +13300,7 @@
           "Documents"
         ],
         "summary": "Upload private patient file",
-        "description": "Allowed actor: Patient: own record or Verified Lab Staff: active matching laboratory membership. Lab requires active matching upload request, or supersedes_id from authorized lab correction. PDFs/JPEG/PNG <=10 MiB; file bytes validated. Lab cannot upload arbitrary patient files. ML-116: stage_for_report defaults to false. For an initial laboratory upload, false publishes immediately, consumes the request and notifies the patient; do not publish again. True stores a staged document bound to upload_request_id without consuming the request or notifying the patient. Publish that document using the reports endpoint with the same request and a lab_reference. Patient self-uploads must use false and publish without laboratory fields. Corrections cannot be staged.",
+        "description": "Allowed actor: Patient: own record or Verified Lab Staff: active matching laboratory membership. Lab requires active matching upload request, or supersedes_id from authorized lab correction. PDFs/JPEG/PNG <=10 MiB; file bytes validated. Lab cannot upload arbitrary patient files. ML-116: stage_for_report defaults to false. For an initial laboratory upload, false publishes immediately, consumes the request and notifies the patient; do not publish again. True stores a staged document bound to upload_request_id without consuming the request or notifying the patient. Publish that document using the reports endpoint with the same request and a lab_reference. Patient self-uploads must use false and publish without laboratory fields. Original-laboratory corrections may be staged with stage_for_report=true and supersedes_id set to the original document ID; omit upload_request_id and correction_reason. This remains allowed after the original request expires. Patient-source replacements use an owner-patient upload with stage_for_report=false, followed by the report versions endpoint. ML-143: Optional Idempotency-Key must be a UUID and is supported only for owner-patient report replacement uploads without supersedes_id, or staged original-laboratory corrections. Omit upload_request_id, verification_application_id and correction_reason. Keys are scoped to the authenticated actor and this upload operation. Current authorization and source-document state checks run before replay. Matching file bytes, normalized filename, patient, document type, media type, supersedes_id and staging mode return the same active document with HTTP 201 without another file or upload audit event. Different content/context or an inactive saved document returns 409 INVALID_STATE. Invalid key format/context returns 422. Requests without a key retain existing behavior. Preserve the key and file across lost responses, HTTP 408 and 429; same-key concurrent uploads are serialized in PostgreSQL. This does not grant permission for unrelated new uploads.",
         "security": [
           {
             "FirebaseBearer": []
@@ -13420,6 +13420,16 @@
         },
         "x-allowed-actors": "Patient: own record or Verified Lab Staff: active matching laboratory membership",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Optional actor-scoped UUID for report replacement uploads; reuse after a lost response. Unsupported upload contexts return 422; changed content returns 409 INVALID_STATE.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           {
             "name": "patient_id",
             "in": "path",
@@ -23689,7 +23699,7 @@
           "stage_for_report": {
             "type": "boolean",
             "default": false,
-            "description": "Only initial laboratory reports may be staged. True stores the document without publication, request consumption or patient notification."
+            "description": "Initial laboratory reports or authorized original-laboratory corrections may be staged. Supply exactly one of upload_request_id or supersedes_id. True stores the document without publication, request consumption or patient notification; correction_reason must be absent. Patient self-uploads must use false."
           },
           "correction_reason": {
             "type": "string",
