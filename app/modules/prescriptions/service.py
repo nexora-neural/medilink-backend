@@ -1053,6 +1053,7 @@ async def issue_prescription(
     user: User,
     request: Request,
     prescription_id: UUID,
+    expected_version: int | None = None,
 ) -> PrescriptionDetail:
     """Explicitly issue a complete draft owned by the verified doctor."""
 
@@ -1109,6 +1110,13 @@ async def issue_prescription(
                     "Prescription state is inconsistent.",
                 )
 
+            if expected_version is not None and prescription.version != expected_version + 1:
+                raise issue_error(
+                    409,
+                    "VERSION_CONFLICT",
+                    "The prescription changed after review.",
+                )
+
             result = await build_prescription_detail(session, prescription)
             await session.commit()
             return result
@@ -1118,6 +1126,13 @@ async def issue_prescription(
                 409,
                 "INVALID_STATE",
                 "Only never-issued drafts can be issued.",
+            )
+
+        if expected_version is not None and prescription.version != expected_version:
+            raise issue_error(
+                409,
+                "VERSION_CONFLICT",
+                "The prescription changed after review.",
             )
 
         detail = await build_prescription_detail(session, prescription)
