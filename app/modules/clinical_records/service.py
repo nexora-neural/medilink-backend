@@ -6,13 +6,26 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.idempotency import (
+    IdempotencyConflict,
+    IdempotencyScope,
+    lock_and_replay,
+    request_digest,
+    save_success,
+)
 from app.modules.audit.service import append_event
 from app.modules.clinical_records import repository
+from app.modules.clinical_records.models import ClinicalRecordStatus
 from app.modules.clinical_records.schemas import (
     ClinicalInput,
     ClinicalListQuery,
     ClinicalRecordRead,
     ClinicalRecordReadPage,
+    ClinicalVersionInput,
+    CorrectionDecision,
+    ReasonInput,
+    RecordCorrectionsRead,
+    RecordCorrectionsReadPage,
 )
 from app.modules.identity.models import User
 from app.modules.profiles.models import PatientProfile
@@ -20,6 +33,12 @@ from app.modules.profiles.models import PatientProfile
 
 def missing():
     raise HTTPException(404, "Clinical resource was not found.")
+
+
+class ClinicalConflict(HTTPException):
+    def __init__(self, code: str, detail: str):
+        super().__init__(409, detail)
+        self.error_code = code
 
 
 async def access(db, actor: User, patient_id: UUID, body: ClinicalInput | None = None):
@@ -111,6 +130,309 @@ async def list_patient_records(db, actor, patient_id, query: ClinicalListQuery, 
         )
         await db.commit()
         return page
+    except Exception:
+        await db.rollback()
+        raise
+
+
+def _scope(actor: User, operation: str, target_id: UUID, idempotency_key: str):
+    return IdempotencyScope("user", actor.id, operation, str(target_id), idempotency_key)
+
+
+def _idempotency_conflict(exc: IdempotencyConflict):
+    return ClinicalConflict(
+        "IDEMPOTENCY_CONFLICT",
+        "Idempotency key was used with a different request.",
+    )
+
+
+async def create_version(
+    db: AsyncSession,
+    actor: User,
+    record_id: UUID,
+    body: ClinicalVersionInput,
+    idempotency_key: str,
+    request_id: str,
+    request_json: dict,
+):
+    try:
+        original_row = await repository.lock_record(db, record_id)
+        if original_row is None:
+            missing()
+        original = await repository.find_record(db, record_id)
+        source, organization_id = await access(db, actor, original["patient_user_id"], body)
+        if actor.id != original["recorded_by"] or source != original["source"]:
+            raise HTTPException(403, "Only the original author may correct this record.")
+        if source == "doctor" and organization_id != original["organization_id"]:
+            missing()
+        if body.type != original["type"]:
+            raise HTTPException(422, "The corrected record type must match the original.")
+
+        scope = _scope(actor, "createClinicalRecordVersion", record_id, idempotency_key)
+        digest = request_digest(request_json)
+        try:
+            previous = await lock_and_replay(db, scope, digest, repository.fetch_one)
+        except IdempotencyConflict as exc:
+            raise _idempotency_conflict(exc) from exc
+        if previous is not None:
+            response = ClinicalRecordRead.model_validate(previous["response_body"])
+            await db.commit()
+            return response
+        if original["status"] != "active":
+            raise ClinicalConflict("STALE_VERSION", "Reload and correct the current version.")
+
+        model, title_field, timestamp_field, description_field = repository.TABLES[body.type]
+        values = {
+            "patient_user_id": original_row.patient_user_id,
+            "consultation_id": body.consultation_id if source == "doctor" else None,
+            "source": original_row.source,
+            "recorded_by": original_row.recorded_by,
+            "organization_id": original_row.organization_id,
+            "status": ClinicalRecordStatus.ACTIVE,
+            "correction_reason": body.reason,
+            "supersedes_id": record_id,
+            title_field: body.title,
+            timestamp_field: body.recorded_at,
+            description_field: (
+                body.description or "" if body.type == "note" else body.description
+            ),
+            "clinical_code": body.clinical_code,
+        }
+        replacement_row = model(**values)
+        db.add(replacement_row)
+        original_row.status = ClinicalRecordStatus.SUPERSEDED
+        await db.flush()
+        response = ClinicalRecordRead.model_validate(
+            await repository.find_record(db, replacement_row.id)
+        )
+        await append_event(
+            db,
+            actor_user_id=actor.id,
+            action="clinical_record.corrected",
+            target_type="clinical_record",
+            target_id=response.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"type": body.type, "source": source, "supersedes_id": str(record_id)},
+        )
+        await save_success(db, scope, digest, 201, response.model_dump(mode="json"))
+        await db.commit()
+        return response
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def list_history(db, actor, record_id, page, page_size, request_id):
+    try:
+        record = await repository.find_record(db, record_id)
+        if record is None:
+            missing()
+        await access(db, actor, record["patient_user_id"])
+        result = await repository.history_records(db, record_id, page, page_size)
+        if result is None:
+            missing()
+        response = ClinicalRecordReadPage.model_validate(result)
+        await append_event(
+            db,
+            actor_user_id=actor.id,
+            action="clinical_record.history_viewed",
+            target_type="clinical_record",
+            target_id=record_id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"result_count": len(response.items)},
+        )
+        await db.commit()
+        return response
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def create_correction_request(
+    db: AsyncSession,
+    actor: User,
+    record_id: UUID,
+    body: ReasonInput,
+    idempotency_key: str,
+    request_id: str,
+    request_json: dict,
+):
+    try:
+        original_row = await repository.lock_record(db, record_id)
+        if original_row is None:
+            missing()
+        original = await repository.find_record(db, record_id)
+        source, _ = await access(db, actor, original["patient_user_id"])
+        if source != "patient" or actor.id != original["patient_user_id"]:
+            raise HTTPException(403, "Only the patient may request a correction.")
+
+        scope = _scope(actor, "createClinicalRecordCorrectionRequest", record_id, idempotency_key)
+        digest = request_digest(request_json)
+        try:
+            previous = await lock_and_replay(db, scope, digest, repository.fetch_one)
+        except IdempotencyConflict as exc:
+            raise _idempotency_conflict(exc) from exc
+        if previous is not None:
+            response = RecordCorrectionsRead.model_validate(previous["response_body"])
+            await db.commit()
+            return response
+        if original["source"] != "doctor":
+            raise ClinicalConflict(
+                "INVALID_STATE", "Only a professional clinical record can be flagged."
+            )
+        if original["status"] != "active":
+            raise ClinicalConflict(
+                "INVALID_STATE", "Only an active clinical record can be flagged."
+            )
+        if await repository.has_open_correction_request(db, record_id, original["type"]):
+            raise ClinicalConflict(
+                "DUPLICATE_CORRECTION_REQUEST",
+                "An open correction request already exists for this record.",
+            )
+
+        correction = await repository.create_correction_request(db, original, actor.id, body.reason)
+        response = RecordCorrectionsRead.model_validate(correction)
+        await append_event(
+            db,
+            actor_user_id=actor.id,
+            action="clinical_record.correction_requested",
+            target_type="clinical_correction",
+            target_id=correction.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"type": original["type"]},
+        )
+        await save_success(db, scope, digest, 201, response.model_dump(mode="json"))
+        await db.commit()
+        return response
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def list_correction_requests(db, actor, record_id, page, page_size, request_id):
+    try:
+        record = await repository.find_record(db, record_id)
+        if record is None:
+            missing()
+        source, _ = await access(db, actor, record["patient_user_id"])
+        is_owner_patient = source == "patient" and actor.id == record["patient_user_id"]
+        is_original_doctor = source == "doctor" and actor.id == record["recorded_by"]
+        if not (is_owner_patient or is_original_doctor):
+            raise HTTPException(
+                403,
+                "Only the patient or original doctor may read correction requests.",
+            )
+        page_data = await repository.list_correction_requests(
+            db, record_id, record["type"], page, page_size
+        )
+        response = RecordCorrectionsReadPage.model_validate(page_data)
+        await append_event(
+            db,
+            actor_user_id=actor.id,
+            action="clinical_record.correction_requests_listed",
+            target_type="clinical_record",
+            target_id=record_id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"result_count": len(response.items)},
+        )
+        await db.commit()
+        return response
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def decide_correction_request(
+    db: AsyncSession,
+    actor: User,
+    correction_id: UUID,
+    body: CorrectionDecision,
+    idempotency_key: str,
+    request_id: str,
+    request_json: dict,
+):
+    try:
+        correction = await repository.find_correction_request(db, correction_id)
+        if correction is None:
+            missing()
+        target = repository.correction_target(correction)
+        if target is None:
+            missing()
+        record_type, record_id = target
+        original_row = await repository.lock_record(db, record_id)
+        if original_row is None:
+            missing()
+        original = await repository.find_record(db, record_id)
+        correction = await repository.lock_correction_request(db, correction_id)
+        if correction is None:
+            missing()
+        source, _ = await access(db, actor, original["patient_user_id"])
+        if (
+            source != "doctor"
+            or original["source"] != "doctor"
+            or actor.id != original["recorded_by"]
+        ):
+            raise HTTPException(403, "Only the verified original doctor may decide this request.")
+
+        scope = _scope(actor, "decideClinicalRecordCorrection", correction_id, idempotency_key)
+        digest = request_digest(request_json)
+        try:
+            previous = await lock_and_replay(db, scope, digest, repository.fetch_one)
+        except IdempotencyConflict as exc:
+            raise _idempotency_conflict(exc) from exc
+        if previous is not None:
+            response = RecordCorrectionsRead.model_validate(previous["response_body"])
+            await db.commit()
+            return response
+        if correction.request_status != "open":
+            raise ClinicalConflict(
+                "INVALID_STATE", "Only an open correction request can be decided."
+            )
+
+        replacement_type = None
+        if body.replacement_record_id is not None:
+            if body.request_status != "accepted":
+                raise HTTPException(
+                    422,
+                    "A replacement record is only valid for an accepted request.",
+                )
+            replacement = await repository.find_record(db, body.replacement_record_id)
+            if (
+                replacement is None
+                or replacement["type"] != record_type
+                or replacement["patient_user_id"] != original["patient_user_id"]
+                or replacement["source"] != original["source"]
+                or replacement["recorded_by"] != original["recorded_by"]
+                or replacement["supersedes_id"] != record_id
+            ):
+                raise HTTPException(422, "Replacement must be a linked version of this record.")
+            replacement_type = record_type
+
+        correction.request_status = body.request_status
+        correction.reviewed_by = actor.id
+        correction.reviewed_at = await db.scalar(select(func.clock_timestamp()))
+        correction.resolution_reason = body.reason
+        correction.replacement_record_type = replacement_type
+        correction.replacement_record_id = body.replacement_record_id
+        await db.flush()
+        response = RecordCorrectionsRead.model_validate(correction)
+        await append_event(
+            db,
+            actor_user_id=actor.id,
+            action="clinical_record.correction_decided",
+            target_type="clinical_correction",
+            target_id=correction.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={"status": body.request_status, "type": record_type},
+        )
+        await save_success(db, scope, digest, 201, response.model_dump(mode="json"))
+        await db.commit()
+        return response
     except Exception:
         await db.rollback()
         raise

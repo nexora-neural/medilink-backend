@@ -65,7 +65,7 @@ The migration and runtime checks are implementation work: create reviewed Alembi
 {"code":"ACCESS_DENIED","message":"You do not have access to this record.","field_errors":{},"request_id":"req-demo-001"}
 ```
 
-401 AUTHENTICATION_REQUIRED/INVALID_TOKEN; 403 ACCESS_DENIED/ACCOUNT_INACTIVE/VERIFICATION_REQUIRED/CONSENT_EXPIRED; 404 RESOURCE_NOT_FOUND; 409 INVALID_STATE/QUANTITY_EXCEEDED/ALREADY_CLAIMED/DUPLICATE_REPORT/IDEMPOTENCY_CONFLICT/STALE_VERSION; 413 FILE_TOO_LARGE; 415 UNSUPPORTED_FILE_TYPE; 422 VALIDATION_ERROR; 429 RATE_LIMITED (Retry-After seconds); 500 INTERNAL_ERROR. Business-specific code identifies the cause; messages contain no stack traces, clinical payloads or credentials. Field errors map a dotted field path to a list of messages. Implement exception translation so FastAPI validation errors use this shape.
+401 AUTHENTICATION_REQUIRED/INVALID_TOKEN; 403 ACCESS_DENIED/ACCOUNT_INACTIVE/VERIFICATION_REQUIRED/CONSENT_EXPIRED; 404 RESOURCE_NOT_FOUND; 409 INVALID_STATE/QUANTITY_EXCEEDED/ALREADY_CLAIMED/DUPLICATE_REPORT/DUPLICATE_CORRECTION_REQUEST/IDEMPOTENCY_CONFLICT/STALE_VERSION; 413 FILE_TOO_LARGE; 415 UNSUPPORTED_FILE_TYPE; 422 VALIDATION_ERROR; 429 RATE_LIMITED (Retry-After seconds); 500 INTERNAL_ERROR; 503 SERVICE_UNAVAILABLE when request rate limiting cannot be checked. Business-specific code identifies the cause; messages contain no stack traces, clinical payloads or credentials. Field errors map a dotted field path to a list of messages. Implement exception translation so FastAPI validation errors use this shape.
 
 ## 6. Endpoint catalogue
 
@@ -155,17 +155,20 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 |---|---|---|---|
 | `GET /api/v1/patients/{patient_id}/clinical-records` | List clinical-records | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → ClinicalRecordReadPage (200) |
 | `POST /api/v1/patients/{patient_id}/clinical-records` | Create clinical-records | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | ClinicalInput → ClinicalRecordRead (201) |
-| `POST /api/v1/clinical-records/{record_id}/versions` | Create corrected version | Patient: own record for own self-reported record; Verified Doctor: current category grant; clinical writes also require patient-approved consultation for own authored record | ClinicalVersionInput → ClinicalRecordRead (201) |
-| `GET /api/v1/clinical-records/{record_id}/history` | Read version history | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → ClinicalRecordReadPage (200) |
+| `POST /api/v1/clinical-records/{record_id}/versions` | Create corrected version | Patient: own active patient-source record; Verified Doctor: own authored record plus current category grant and active consultation | ClinicalVersionInput + Idempotency-Key → ClinicalRecordRead (201) |
+| `GET /api/v1/clinical-records/{record_id}/history` | Read version history | Patient: own record or Verified Doctor: current category grant; consultation is not required for reads | No body → ClinicalRecordReadPage (200) |
 | `GET /api/v1/clinical-records/{record_id}` | Get permitted clinical record | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → ClinicalRecordRead (200) |
-| `POST /api/v1/clinical-records/{record_id}/correction-requests` | Flag incorrect professional entry | Patient: own record | ReasonInput → RecordCorrectionsRead (201) |
-| `GET /api/v1/clinical-records/{record_id}/correction-requests` | List correction requests | Patient: own record or original author Doctor | No body → RecordCorrectionsReadPage (200) |
-| `POST /api/v1/correction-requests/{correction_id}/decision` | Resolve correction request | Original author Doctor with active consent | CorrectionDecision → RecordCorrectionsRead (201) |
+| `POST /api/v1/clinical-records/{record_id}/correction-requests` | Flag incorrect professional entry | Owner Patient: active doctor-source record | ReasonInput + Idempotency-Key → RecordCorrectionsRead (201) |
+| `GET /api/v1/clinical-records/{record_id}/correction-requests` | List correction requests | Patient: own record or original Verified Doctor with current category grant | No body → RecordCorrectionsReadPage (200) |
+| `POST /api/v1/correction-requests/{correction_id}/decision` | Resolve correction request | Original Verified Doctor with current category grant | CorrectionDecision + Idempotency-Key → RecordCorrectionsRead (201) |
 
 - `GET /api/v1/patients/{patient_id}/clinical-records`:  Filters: `type`, `from`, `to`.
 - `POST /api/v1/patients/{patient_id}/clinical-records`: Empty allergy results mean unknown, never no known allergies. Server assigns source, recorder and organization. Patient clinical types limited to condition/allergy; professional entry requires active consultation and matching category. Vaccination entry is doctor-only baseline.
-- `POST /api/v1/clinical-records/{record_id}/versions`: Reason required; preserve original and link supersedes_id. Doctor cannot correct another author. Record/source cannot be promoted by correction.
-- `POST /api/v1/correction-requests/{correction_id}/decision`: Decision reason and replacement linkage require DB extension. Acceptance does not overwrite original.
+- `POST /api/v1/clinical-records/{record_id}/versions`: Reason required; preserve original content and source, link the new same-type row with supersedes_id, and mark the prior version superseded. Patient may correct only an active self-authored patient-source condition/allergy. A doctor may correct only their own record with an active matching consultation and current grant. Idempotency-Key replays same-key/same-body success; changed-body reuse returns 409 IDEMPOTENCY_CONFLICT.
+- `GET /api/v1/clinical-records/{record_id}/history`: Return the complete same-type version lineage when called with any version ID, oldest first, with page/page_size (1–100).
+- `POST /api/v1/clinical-records/{record_id}/correction-requests`: Owner patient may flag an active doctor-source record. One open request per record; same-key/same-body retries replay the original 201.
+- `GET /api/v1/clinical-records/{record_id}/correction-requests`: Patient owner or original doctor with current grant only; page/page_size (1–100).
+- `POST /api/v1/correction-requests/{correction_id}/decision`: Original verified doctor with current grant may decide an open request. Optional replacement is valid only for accepted decisions and must link a same-patient, same-type version by the same author. Persist decision and audit without replacing original content. No migration is needed because the typed tables and record_corrections already contain the required fields.
 
 ### Measurements
 

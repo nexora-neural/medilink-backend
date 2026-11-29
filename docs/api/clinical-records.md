@@ -98,3 +98,63 @@ python -m ruff check app/modules/clinical_records tests/test_clinical_records.py
 The integration fixtures roll back. The concurrency test commits synthetic
 fixtures and leaves them in its disposable database for inspection. It does not
 perform a real Firebase login or frontend end-to-end test.
+
+## ML-72: Clinical corrections and history
+
+ML-72 adds the contract operations:
+
+- `POST /api/v1/clinical-records/{record_id}/versions`
+- `GET /api/v1/clinical-records/{record_id}/history`
+- `POST /api/v1/clinical-records/{record_id}/correction-requests`
+- `GET /api/v1/clinical-records/{record_id}/correction-requests`
+- `POST /api/v1/correction-requests/{correction_id}/decision`
+
+Versions append a same-type row in the existing typed table and link it through
+`supersedes_id`. The predecessor's content, author and source remain unchanged;
+only its lifecycle status becomes `superseded`. Patients may correct their own
+active patient-source entries. A verified doctor may correct only their own
+professional entry, with the current `history_allergies` grant, matching active
+organization membership when applicable, and an active consultation. A linked
+version cannot promote or change the source.
+
+History is readable by the patient or a verified doctor with a current category
+grant; a consultation is not required for reads. It returns the complete lineage
+when queried with any version ID, oldest first, with bounded pagination.
+History and correction-request lists accept only `page` and `page_size` query
+fields; unknown fields and out-of-range values return the standard validation
+error.
+Correction requests are created by the owner patient for an active doctor-source
+entry. An open duplicate is rejected. Only the patient or original verified
+doctor with current consent can list requests. Only the original doctor can decide
+an open request; an optional replacement must be a same-patient, same-type linked
+version by that author. A decision updates the request and audit trail, never the
+original clinical content.
+
+All three write operations require `Idempotency-Key` (8–128 characters). A retry
+with the same key and body replays the saved 201 response; a different body with
+that key returns `409 IDEMPOTENCY_CONFLICT`. New keys cannot create a second open
+request or correct an already superseded version. Audit and idempotency records
+commit atomically with each write. The existing clinical tables already contain
+the version and correction-request columns, so ML-72 adds no database migration.
+
+For PostgreSQL verification, set `ML72_TEST_DATABASE_URL` to a migrated,
+disposable database and run:
+
+```sh
+python -m unittest tests.test_clinical_corrections_postgres -v
+```
+
+The fixture uses synthetic identities and rolls its rows back. The workflow
+tests cover patient versioning/replay/history, a doctor-authored entry, patient
+correction request, doctor decision with a linked replacement, access denials
+and audit rollback.
+
+The separate concurrency test requires a second migrated disposable database:
+
+```sh
+ML72_CONCURRENCY_DATABASE_URL=postgresql+asyncpg://... \
+  python -m unittest tests.test_clinical_corrections_concurrency -v
+```
+
+That race test commits its synthetic fixtures so two PostgreSQL sessions can
+contend for the same record lock. Drop that database after the run.
