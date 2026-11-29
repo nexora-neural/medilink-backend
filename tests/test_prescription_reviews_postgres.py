@@ -110,6 +110,15 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.client.aclose)
         self.path = f"/api/v1/prescriptions/{self.prescription_id}/reviews"
+        self.review_key_sequence = 0
+
+    async def post_review(self, url=None, *, idempotency_key=None, **kwargs):
+        self.review_key_sequence += 1
+        headers = dict(kwargs.pop("headers", {}))
+        headers["Idempotency-Key"] = idempotency_key or (
+            f"ml153-pg-{self.review_key_sequence:08d}"
+        )
+        return await self.client.post(url or self.path, headers=headers, **kwargs)
 
     async def create_user(self, role_code):
         role = await self.db.scalar(select(Role).where(Role.code == role_code))
@@ -185,7 +194,7 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
             self.prescription.consultation_id,
             self.prescription.claimed_prescriber,
         )
-        response = await self.client.post(
+        response = await self.post_review(
             self.path,
             json={"outcome": "approved", "notes": "Synthetic clinical note"},
         )
@@ -221,8 +230,8 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         self.assertNotIn("Synthetic clinical note", str(events[0].metadata_))
 
     async def test_later_review_appends_history_and_supersedes_projection_only(self):
-        first = await self.client.post(self.path, json={"outcome": "approved"})
-        second = await self.client.post(
+        first = await self.post_review(self.path, json={"outcome": "approved"})
+        second = await self.post_review(
             self.path,
             json={"outcome": "needs_clarification", "notes": "Synthetic follow-up"},
         )
@@ -238,21 +247,74 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.prescription.version, 4)
         self.assertEqual(len(await self.audit_rows()), 2)
 
+    async def test_same_key_retry_replays_without_duplicate_review_audit_or_version(self):
+        key = "ml153-retry-same-01"
+        first = await self.post_review(
+            json={"outcome": "approved", "notes": "Synthetic retry-safe review"},
+            idempotency_key=key,
+        )
+        retry = await self.post_review(
+            json={"outcome": "approved", "notes": "Synthetic retry-safe review"},
+            idempotency_key=key,
+        )
+
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json(), first.json())
+        await self.db.refresh(self.prescription)
+        self.assertEqual(await self.review_count(), 1)
+        self.assertEqual(len(await self.audit_rows()), 1)
+        self.assertEqual(self.prescription.version, 3)
+
+    async def test_same_key_with_different_body_conflicts_without_mutating(self):
+        key = "ml153-retry-mismatch-01"
+        first = await self.post_review(
+            json={"outcome": "approved"},
+            idempotency_key=key,
+        )
+        mismatch = await self.post_review(
+            json={"outcome": "needs_clarification"},
+            idempotency_key=key,
+        )
+
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(mismatch.status_code, 409, mismatch.text)
+        self.assertEqual(mismatch.json()["code"], "IDEMPOTENCY_CONFLICT")
+        await self.db.refresh(self.prescription)
+        self.assertEqual(await self.review_count(), 1)
+        self.assertEqual(len(await self.audit_rows()), 1)
+        self.assertEqual(self.prescription.version, 3)
+
     async def test_unverified_scope_and_inactive_consultation_are_denied(self):
         self.actor = self.other_doctor
-        missing_grant = await self.client.post(self.path, json={"outcome": "reviewed"})
-        self.assertEqual(missing_grant.status_code, 403)
+        missing_grant = await self.post_review(self.path, json={"outcome": "reviewed"})
+        self.assertEqual(missing_grant.status_code, 404)
         self.actor = self.doctor
         self.consultation.ended_at = datetime.now(UTC)
         await self.db.flush()
-        ended = await self.client.post(self.path, json={"outcome": "reviewed"})
+        ended = await self.post_review(self.path, json={"outcome": "reviewed"})
         self.assertEqual(ended.status_code, 403)
+        self.assertEqual(await self.review_count(), 0)
+
+    async def test_missing_and_non_visible_prescriptions_share_not_found_response(self):
+        missing = await self.post_review(
+            f"/api/v1/prescriptions/{uuid4()}/reviews",
+            json={"outcome": "reviewed"},
+        )
+        self.actor = self.other_doctor
+        hidden = await self.post_review(json={"outcome": "reviewed"})
+
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(hidden.status_code, 404)
+        self.assertEqual(missing.json()["code"], "RESOURCE_NOT_FOUND")
+        self.assertEqual(hidden.json()["code"], "RESOURCE_NOT_FOUND")
+        self.assertEqual(missing.json()["message"], hidden.json()["message"])
         self.assertEqual(await self.review_count(), 0)
 
     async def test_current_prescriptions_category_and_consultation_permission_are_required(self):
         self.grant.allow_consultation = False
         await self.db.flush()
-        no_consult_permission = await self.client.post(
+        no_consult_permission = await self.post_review(
             self.path,
             json={"outcome": "reviewed"},
         )
@@ -262,67 +324,73 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         category = await self.db.get(GrantCategory, (self.grant.id, "prescriptions"))
         await self.db.delete(category)
         await self.db.flush()
-        no_prescriptions_category = await self.client.post(
+        no_prescriptions_category = await self.post_review(
             self.path,
             json={"outcome": "reviewed"},
         )
-        self.assertEqual(no_prescriptions_category.status_code, 403)
+        self.assertEqual(no_prescriptions_category.status_code, 404)
         self.assertEqual(await self.review_count(), 0)
 
-    async def test_revoked_expired_and_unverified_grants_are_denied(self):
+    async def test_revoked_expired_and_unverified_access_is_concealed(self):
         now = datetime.now(UTC)
         self.grant.status = "revoked"
         self.grant.revoked_at = now
         await self.db.flush()
-        revoked = await self.client.post(self.path, json={"outcome": "reviewed"})
-        self.assertEqual(revoked.status_code, 403)
+        revoked = await self.post_review(self.path, json={"outcome": "reviewed"})
+        self.assertEqual(revoked.status_code, 404)
 
         self.grant.status = "active"
         self.grant.revoked_at = None
         self.grant.expires_at = now - timedelta(seconds=1)
         await self.db.flush()
-        expired = await self.client.post(self.path, json={"outcome": "reviewed"})
-        self.assertEqual(expired.status_code, 403)
+        expired = await self.post_review(self.path, json={"outcome": "reviewed"})
+        self.assertEqual(expired.status_code, 404)
 
         self.grant.expires_at = now + timedelta(hours=1)
         profile = await self.db.get(ProfessionalProfile, self.doctor_id)
         profile.verification_status = "suspended"
         await self.db.flush()
-        unverified = await self.client.post(self.path, json={"outcome": "reviewed"})
-        self.assertEqual(unverified.status_code, 403)
+        unverified = await self.post_review(self.path, json={"outcome": "reviewed"})
+        self.assertEqual(unverified.status_code, 404)
         self.assertEqual(await self.review_count(), 0)
 
     async def test_body_query_and_state_validation_are_safe(self):
-        invalid_body = await self.client.post(
+        missing_key = await self.client.post(
+            self.path,
+            json={"outcome": "reviewed"},
+        )
+        self.assertEqual(missing_key.status_code, 422)
+
+        invalid_body = await self.post_review(
             self.path,
             json={"outcome": "reviewed", "extra": "forbidden"},
         )
         self.assertEqual(invalid_body.status_code, 422)
-        long_notes = await self.client.post(
+        long_notes = await self.post_review(
             self.path,
             json={"outcome": "reviewed", "notes": "x" * 2001},
         )
         self.assertEqual(long_notes.status_code, 422)
-        invalid_outcome = await self.client.post(self.path, json={"outcome": "unknown"})
+        invalid_outcome = await self.post_review(self.path, json={"outcome": "unknown"})
         self.assertEqual(invalid_outcome.status_code, 422)
-        explicit_null_notes = await self.client.post(
+        explicit_null_notes = await self.post_review(
             self.path,
             json={"outcome": "reviewed", "notes": None},
         )
         self.assertEqual(explicit_null_notes.status_code, 422)
-        malformed_json = await self.client.post(
+        malformed_json = await self.post_review(
             self.path,
             content=b'{"outcome":',
             headers={"content-type": "application/json"},
         )
         self.assertEqual(malformed_json.status_code, 400)
-        query = await self.client.post(f"{self.path}?unexpected=1", json={"outcome": "reviewed"})
+        query = await self.post_review(f"{self.path}?unexpected=1", json={"outcome": "reviewed"})
         self.assertEqual(query.status_code, 422)
 
         self.prescription.status = PrescriptionStatus.DRAFT
         self.prescription.issued_at = None
         await self.db.flush()
-        conflict = await self.client.post(self.path, json={"outcome": "reviewed"})
+        conflict = await self.post_review(self.path, json={"outcome": "reviewed"})
         self.assertEqual(conflict.status_code, 409, conflict.text)
         self.assertEqual(await self.review_count(), 0)
 
@@ -331,7 +399,7 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
             "app.modules.prescriptions.service.append_event",
             side_effect=RuntimeError("synthetic audit failure"),
         ):
-            response = await self.client.post(
+            response = await self.post_review(
                 self.path,
                 json={"outcome": "approved", "notes": "Synthetic note"},
             )

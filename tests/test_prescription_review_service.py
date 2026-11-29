@@ -6,6 +6,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
+from app.core.idempotency import IdempotencyConflict
 from app.modules.identity.auth import AuthenticationError
 from app.modules.prescriptions import service
 from app.modules.prescriptions.core_models import PrescriptionReviewStatus
@@ -67,6 +68,12 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             )
         )
         self.audit = self.enterContext(patch.object(service, "append_event", AsyncMock()))
+        self.replay = self.enterContext(
+            patch.object(service, "lock_and_replay", AsyncMock(return_value=None))
+        )
+        self.save_idempotency = self.enterContext(
+            patch.object(service, "save_success", AsyncMock())
+        )
 
     async def review(self, outcome="approved", notes="Synthetic note"):
         return await service.review_patient_evidence(
@@ -75,6 +82,7 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             request=self.request,
             prescription_id=self.prescription.id,
             payload=PrescriptionReviewInput(outcome=outcome, notes=notes),
+            idempotency_key="ml153-unit-review-001",
         )
 
     async def test_review_appends_history_updates_latest_fields_and_preserves_source(self):
@@ -97,6 +105,8 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.prescription.consultation_id)
         self.session.commit.assert_awaited_once()
         self.session.rollback.assert_not_awaited()
+        self.save_idempotency.assert_awaited_once()
+        self.assertEqual(self.save_idempotency.await_args.args[3], 201)
 
         metadata = self.audit.await_args.kwargs["metadata"]
         self.assertEqual(metadata["status"], "approved")
@@ -110,7 +120,10 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             actor_id=self.user.id,
             patient_id=self.patient_id,
         )
-        self.access.assert_awaited_once_with(
+        self.assertEqual(self.access.await_count, 2)
+        self.assertEqual(self.access.await_args_list[0].kwargs["clinical_write"], False)
+        self.assertEqual(self.access.await_args_list[1].kwargs["clinical_write"], True)
+        self.access.assert_awaited_with(
             self.session,
             user=self.user,
             request=self.request,
@@ -126,9 +139,61 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             await self.review()
 
         self.assertEqual(raised.exception.status_code, 403)
-        self.access.assert_not_awaited()
+        self.access.assert_awaited_once_with(
+            self.session,
+            user=self.user,
+            request=self.request,
+            patient_id=self.patient_id,
+            clinical_write=False,
+        )
         self.session.add.assert_not_called()
         self.session.commit.assert_not_awaited()
+        self.session.rollback.assert_awaited_once()
+
+    async def test_non_visible_prescription_is_concealed_as_not_found(self):
+        self.access.side_effect = AuthenticationError(status_code=403, detail={})
+
+        with self.assertRaises(AuthenticationError) as raised:
+            await self.review()
+
+        self.assertEqual(raised.exception.status_code, 404)
+        self.replay.assert_not_awaited()
+        self.session.add.assert_not_called()
+        self.session.rollback.assert_awaited_once()
+
+    async def test_same_key_replay_returns_saved_result_without_writing_again(self):
+        review_id = uuid4()
+        self.replay.return_value = {
+            "response_body": {
+                "id": str(review_id),
+                "prescription_id": str(self.prescription.id),
+                "reviewer_user_id": str(self.user.id),
+                "outcome": "approved",
+                "notes": "Synthetic note",
+                "reviewed_at": self.now.isoformat(),
+            }
+        }
+
+        result = await self.review()
+
+        self.assertEqual(result.id, review_id)
+        self.assertEqual(result.outcome, "approved")
+        self.session.add.assert_not_called()
+        self.session.flush.assert_not_awaited()
+        self.audit.assert_not_awaited()
+        self.save_idempotency.assert_not_awaited()
+        self.session.commit.assert_awaited_once()
+
+    async def test_same_key_with_different_request_returns_safe_conflict(self):
+        self.replay.side_effect = IdempotencyConflict()
+
+        with self.assertRaises(AuthenticationError) as raised:
+            await self.review()
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(raised.exception.detail["code"], "IDEMPOTENCY_CONFLICT")
+        self.session.add.assert_not_called()
+        self.audit.assert_not_awaited()
         self.session.rollback.assert_awaited_once()
 
     async def test_non_patient_or_unconfirmed_state_conflicts_after_authorization(self):
@@ -138,7 +203,7 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             await self.review()
 
         self.assertEqual(raised.exception.status_code, 409)
-        self.access.assert_awaited_once()
+        self.assertEqual(self.access.await_count, 2)
         self.session.add.assert_not_called()
         self.session.commit.assert_not_awaited()
 

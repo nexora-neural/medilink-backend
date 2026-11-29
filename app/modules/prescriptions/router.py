@@ -404,7 +404,8 @@ def _reject_unknown_query(request: Request, allowed: set[str]) -> None:
         "Verified doctors with a current prescriptions category grant may review "
         "confirmed patient-added evidence during an active patient-approved "
         "consultation. The review is append-only, preserves the patient source, "
-        "and never issues an order or authorizes dispensing."
+        "and never issues an order or authorizes dispensing. A required "
+        "Idempotency-Key safely replays retries; use a new key for a follow-up review."
     ),
     dependencies=[Depends(require_authenticated_rate_limit)],
     responses={
@@ -414,7 +415,7 @@ def _reject_unknown_query(request: Request, allowed: set[str]) -> None:
             401: "Missing or invalid identity",
             403: "Permission denied or inactive verification/account/organization",
             404: "Prescription absent or not visible",
-            409: "Prescription state conflict; this operation has no idempotency key",
+            409: "Prescription state conflict or idempotency key reused with a different request",
             422: "Review input validation failed",
             429: "Authenticated request quota exceeded",
             500: "Unexpected failure with safe request_id",
@@ -429,6 +430,9 @@ async def review_patient_prescription_evidence(
     response: Response,
     session: SessionDep,
     current_user: UserDep,
+    idempotency_key: Annotated[
+        str, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ],
 ) -> PrescriptionReviewsRead:
     """Record a doctor's review without changing the patient's source data."""
     _reject_unknown_query(request, set())
@@ -438,6 +442,7 @@ async def review_patient_prescription_evidence(
         request=request,
         prescription_id=prescription_id,
         payload=payload,
+        idempotency_key=idempotency_key,
     )
     response.headers["Cache-Control"] = "no-store"
     return result

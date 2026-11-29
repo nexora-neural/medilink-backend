@@ -132,6 +132,7 @@ class PrescriptionReviewConcurrencyTests(IsolatedAsyncioTestCase):
                     request=request,
                     prescription_id=self.prescription_id,
                     payload=PrescriptionReviewInput(outcome=outcome),
+                    idempotency_key=f"ml153-concurrency-{outcome}-{uuid4()}",
                 )
 
         with patch.object(repository, "lock_prescription", synchronized_lock):

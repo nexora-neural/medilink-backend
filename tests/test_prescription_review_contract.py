@@ -48,7 +48,7 @@ class PrescriptionReviewContractTests(TestCase):
         )
         self.assertTrue(schema["additionalProperties"] is False)
 
-    def test_route_and_approved_openapi_define_the_same_non_idempotent_action(self):
+    def test_route_and_approved_openapi_define_the_same_idempotent_action(self):
         openapi_path = Path(__file__).parents[1] / "docs/reference-contract/03_OPENAPI.json"
         approved = json.loads(openapi_path.read_text())
         path = "/api/v1/prescriptions/{prescription_id}/reviews"
@@ -58,20 +58,31 @@ class PrescriptionReviewContractTests(TestCase):
             {response for response in operation["responses"]},
             {"201", "400", "401", "403", "404", "409", "422", "429", "500", "503"},
         )
-        self.assertNotIn(
-            "Idempotency-Key",
-            {parameter["name"] for parameter in operation.get("parameters", [])},
+        approved_key = next(
+            parameter
+            for parameter in operation["parameters"]
+            if parameter["name"] == "Idempotency-Key"
         )
+        self.assertEqual(approved_key["in"], "header")
+        self.assertTrue(approved_key["required"])
+        self.assertEqual(approved_key["schema"]["minLength"], 8)
+        self.assertEqual(approved_key["schema"]["maxLength"], 128)
 
         runtime = app.openapi()["paths"][path]["post"]
         self.assertEqual(runtime["operationId"], operation["operationId"])
         self.assertEqual(runtime["responses"]["201"]["content"]["application/json"]["schema"]["$ref"],
                          "#/components/schemas/PrescriptionReviewsRead")
         self.assertIn("503", runtime["responses"])
-        self.assertNotIn(
-            "Idempotency-Key",
-            {parameter["name"] for parameter in runtime.get("parameters", [])},
+        runtime_key = next(
+            parameter
+            for parameter in runtime["parameters"]
+            if parameter["name"] == "Idempotency-Key"
         )
+        self.assertEqual(runtime_key["in"], "header")
+        self.assertTrue(runtime_key["required"])
+        self.assertEqual(runtime_key["schema"]["minLength"], 8)
+        self.assertEqual(runtime_key["schema"]["maxLength"], 128)
+        self.assertIn("IDEMPOTENCY_CONFLICT", operation["responses"]["409"]["description"])
         input_schema = app.openapi()["components"]["schemas"]["PrescriptionReviewInput"]
         approved_input = approved["components"]["schemas"]["PrescriptionReviewInput"]
         self.assertEqual(input_schema["required"], approved_input["required"])

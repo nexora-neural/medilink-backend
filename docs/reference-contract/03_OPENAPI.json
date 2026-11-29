@@ -6439,7 +6439,7 @@
           "Prescriptions"
         ],
         "summary": "Review patient-added evidence",
-        "description": "Allowed actor: Verified Doctor with a current prescriptions category grant and an active patient-approved consultation. Reviews only confirmed active patient-source evidence. Original evidence is visible under the prescription grant. The review is append-only and updates the latest review status, reviewer and time atomically. An explicit approved outcome sets review_status to approved and is the only outcome shown as Doctor Approved; reviewed alone is not approval. Source remains patient; review never issues an order or authorizes dispensing. This operation has no Idempotency-Key; every accepted request creates a new review event.",
+        "description": "Allowed actor: Verified Doctor with a current prescriptions category grant and an active patient-approved consultation. Reviews only confirmed active patient-source evidence. Missing and non-visible prescriptions both return 404; visible prescriptions without current review authorization return 403. The review is append-only and updates the latest review status, reviewer and time atomically. An explicit approved outcome sets review_status to approved and is the only outcome shown as Doctor Approved; reviewed alone is not approval. Source remains patient; review never issues an order or authorizes dispensing. Required Idempotency-Key retries with the same key and payload replay the original response; reusing a key with a different payload returns 409 IDEMPOTENCY_CONFLICT. Use a new key for each intentional follow-up review.",
         "security": [
           {
             "FirebaseBearer": []
@@ -6497,7 +6497,7 @@
             }
           },
           "409": {
-            "description": "Prescription state conflict. This operation has no Idempotency-Key, so idempotency mismatch is not applicable.",
+            "description": "Prescription state conflict or Idempotency-Key reused with a different request (IDEMPOTENCY_CONFLICT).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6556,6 +6556,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
             }
           }
         ],
