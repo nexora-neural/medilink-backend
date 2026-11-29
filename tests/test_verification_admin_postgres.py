@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -335,6 +335,163 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
         self.actor = other_user
         denied = await self.client.get(f"/api/v1/documents/{evidence.id}")
         self.assertEqual(denied.status_code, 404, denied.text)
+
+    async def test_pv09_second_applicant_profile_edit_and_resubmission_preserve_owner_state(self):
+        """An applicant's profile edits and resubmission stay scoped to that applicant."""
+        self.profile.registration_number = "SLMC-PV09-OWNER"
+        self.profile.workplace = "Owner Synthetic Clinic"
+        self.profile.qualifications = "Owner Synthetic Qualification"
+        self.profile.specialty = "Owner Synthetic Specialty"
+        self.profile.verification_status = "rejected"
+        self.application.registration_number = "SLMC-PV09-OWNER"
+        self.application.workplace = "Owner Synthetic Clinic"
+        self.application.status = "rejected"
+
+        other = await self._create_user("PV09 synthetic second applicant")
+        other_profile = ProfessionalProfile(
+            user_id=other.id,
+            role="doctor",
+            doctor_reference=uuid4().hex,
+            registration_number="SLMC-PV09-SECOND-OLD",
+            workplace="Second Applicant Old Clinic",
+            qualifications="Second Applicant Old Qualification",
+            specialty="Second Applicant Old Specialty",
+            verification_status="rejected",
+        )
+        other_previous_application = VerificationApplication(
+            user_id=other.id,
+            role="doctor",
+            registration_number="SLMC-PV09-SECOND-OLD",
+            workplace="Second Applicant Old Clinic",
+            status="rejected",
+        )
+        evidence = Document(
+            owner_user_id=other.id,
+            uploaded_by=other.id,
+            patient_user_id=None,
+            source=RecordSource.DOCTOR,
+            document_type="verification_evidence",
+            original_filename="pv09-second-applicant.pdf",
+            storage_key=f"test/{uuid4()}",
+            media_type="application/pdf",
+            byte_size=1,
+        )
+        self.session.add_all([other_profile, other_previous_application, evidence])
+        await self.session.flush()
+        await self.session.commit()
+        await self.session.refresh(self.profile)
+        await self.session.refresh(self.application)
+
+        owner_profile_before = {
+            "user_id": self.profile.user_id,
+            "doctor_reference": self.profile.doctor_reference,
+            "role": self.profile.role,
+            "registration_number": self.profile.registration_number,
+            "workplace": self.profile.workplace,
+            "qualifications": self.profile.qualifications,
+            "specialty": self.profile.specialty,
+            "verification_status": self.profile.verification_status,
+        }
+        owner_application_before = {
+            "id": self.application.id,
+            "user_id": self.application.user_id,
+            "role": self.application.role,
+            "registration_number": self.application.registration_number,
+            "workplace": self.application.workplace,
+            "status": self.application.status,
+        }
+
+        self.actor = other
+        updated_profile = await self.client.put(
+            "/api/v1/me/professional-profile",
+            json={
+                "role": "doctor",
+                "registration_number": "SLMC-PV09-SECOND-UPDATED",
+                "workplace": "Second Applicant Updated Clinic",
+                "qualifications": "Second Applicant Updated Qualification",
+                "specialty": "Second Applicant Updated Specialty",
+            },
+        )
+        self.assertEqual(updated_profile.status_code, 200, updated_profile.text)
+        self.assertEqual(
+            updated_profile.json()["registration_number"], "SLMC-PV09-SECOND-UPDATED"
+        )
+        self.assertEqual(updated_profile.json()["workplace"], "Second Applicant Updated Clinic")
+
+        resubmission = await self.client.post(
+            "/api/v1/verification-applications",
+            json={
+                "role": "doctor",
+                "registration_number": "SLMC-PV09-SECOND-UPDATED",
+                "workplace": "Second Applicant Updated Clinic",
+                "evidence_document_ids": [str(evidence.id)],
+            },
+        )
+        self.assertEqual(resubmission.status_code, 201, resubmission.text)
+        submitted_application = resubmission.json()
+        self.assertEqual(submitted_application["user_id"], str(other.id))
+        self.assertEqual(submitted_application["status"], "pending")
+        self.assertEqual(submitted_application["registration_number"], "SLMC-PV09-SECOND-UPDATED")
+        self.assertEqual(submitted_application["evidence_document_ids"], [str(evidence.id)])
+        self.assertNotEqual(submitted_application["id"], str(other_previous_application.id))
+
+        own_applications = await self.client.get("/api/v1/me/verification-applications")
+        self.assertEqual(own_applications.status_code, 200, own_applications.text)
+        own_application_ids = {item["id"] for item in own_applications.json()["items"]}
+        self.assertIn(submitted_application["id"], own_application_ids)
+        self.assertIn(str(other_previous_application.id), own_application_ids)
+        self.assertNotIn(str(self.application_id), own_application_ids)
+
+        persisted_owner_profile = await self.session.scalar(
+            select(ProfessionalProfile)
+            .where(ProfessionalProfile.user_id == self.applicant_id)
+            .execution_options(populate_existing=True)
+        )
+        persisted_owner_application = await self.session.scalar(
+            select(VerificationApplication)
+            .where(VerificationApplication.id == self.application_id)
+            .execution_options(populate_existing=True)
+        )
+        persisted_second_profile = await self.session.scalar(
+            select(ProfessionalProfile)
+            .where(ProfessionalProfile.user_id == other.id)
+            .execution_options(populate_existing=True)
+        )
+        persisted_second_application = await self.session.scalar(
+            select(VerificationApplication)
+            .where(VerificationApplication.id == UUID(submitted_application["id"]))
+            .execution_options(populate_existing=True)
+        )
+
+        self.assertEqual(
+            {
+                "user_id": persisted_owner_profile.user_id,
+                "doctor_reference": persisted_owner_profile.doctor_reference,
+                "role": persisted_owner_profile.role,
+                "registration_number": persisted_owner_profile.registration_number,
+                "workplace": persisted_owner_profile.workplace,
+                "qualifications": persisted_owner_profile.qualifications,
+                "specialty": persisted_owner_profile.specialty,
+                "verification_status": persisted_owner_profile.verification_status,
+            },
+            owner_profile_before,
+        )
+        self.assertEqual(
+            {
+                "id": persisted_owner_application.id,
+                "user_id": persisted_owner_application.user_id,
+                "role": persisted_owner_application.role,
+                "registration_number": persisted_owner_application.registration_number,
+                "workplace": persisted_owner_application.workplace,
+                "status": persisted_owner_application.status,
+            },
+            owner_application_before,
+        )
+        self.assertEqual(persisted_second_profile.registration_number, "SLMC-PV09-SECOND-UPDATED")
+        self.assertEqual(persisted_second_profile.workplace, "Second Applicant Updated Clinic")
+        self.assertEqual(persisted_second_profile.verification_status, "pending")
+        self.assertEqual(persisted_second_application.user_id, other.id)
+        self.assertEqual(persisted_second_application.status, "pending")
 
     async def test_rejected_applicant_remains_without_role_and_cannot_use_clinical_flow(self):
         response = await self.client.post(
