@@ -69,6 +69,13 @@ and private storage location, validates the restored records and permitted file
 access, and confirms unauthorized users and guessed IDs/keys are denied, record
 the result against its successful backup run:
 
+Run the restored-record and file-access checks against the **restored database**
+and its restored private storage. After those checks pass, run the recorder with
+the application configured to use the **original/source database** that owns the
+completed backup run. The database snapshot captures that backup row while its
+status is still `running`; the recorder correctly rejects that row in the
+restored copy because it is not yet a completed backup there.
+
 ```sh
 python -m app.modules.operations.backup_restore_check \
   --backup-run-id <backup-run-uuid> \
