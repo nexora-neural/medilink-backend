@@ -119,6 +119,11 @@ class Document(Base):
         nullable=True,
     )
 
+    upload_fingerprint: Mapped[str | None] = mapped_column(
+        CHAR(64),
+        nullable=True,
+    )
+
     status: Mapped[DocumentStatus] = mapped_column(
         document_status_type,
         nullable=False,
