@@ -13,6 +13,7 @@ from app.core.idempotency import (
     request_digest,
     save_success,
 )
+from app.modules.audit.models import BackupRun
 from app.modules.audit.service import append_event
 from app.modules.identity.authorization import require_role
 from app.modules.identity.models import User
@@ -172,6 +173,42 @@ async def backups(db, actor, page, page_size):
         page_size=page_size,
         total=total,
     )
+
+
+async def record_restore_check(db, backup_id: UUID, result: str, request_id: str):
+    """Persist an independently completed restore verification.
+
+    Only a backup that completed with both its database and private files can
+    receive a restore-check result. The operational backup status itself stays
+    succeeded; the separate restore status and audit event carry the check.
+    """
+    if result not in {"passed", "failed"}:
+        raise ValueError("Restore check result must be passed or failed.")
+
+    run = await db.scalar(
+        select(BackupRun).where(BackupRun.id == backup_id).with_for_update()
+    )
+    if run is None:
+        raise ValueError("Backup run was not found.")
+    if run.status != "succeeded" or not run.database_included or not run.files_included:
+        raise ValueError("Only a successful complete backup can be restore-checked.")
+
+    checked_at = datetime.now(UTC)
+    run.restore_check_status = result
+    run.restore_checked_at = checked_at
+    run.error_code = "RESTORE_FAILED" if result == "failed" else None
+    await append_event(
+        db,
+        actor_user_id=None,
+        action="backup.restore_check",
+        target_type="backup_run",
+        target_id=run.id,
+        outcome="success" if result == "passed" else "failed",
+        request_id=request_id,
+        metadata={"restore_check_status": result},
+    )
+    await db.commit()
+    return run
 
 
 async def retry(db, actor, job_id: UUID, reason, request_id, *, idempotency_key):
