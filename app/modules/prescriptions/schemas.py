@@ -422,3 +422,12 @@ class ClinicalWriteErrorResponse(BaseModel):
     message: str
     field_errors: dict[str, list[str]]
     request_id: str
+
+
+class PrescriptionDraftDiscardRead(BaseModel):
+    """Owned draft cleanup result; no patient or medication data is returned."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    status: Literal["cancelled"]
+    version: int

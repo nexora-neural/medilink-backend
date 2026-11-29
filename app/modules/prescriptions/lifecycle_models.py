@@ -15,7 +15,7 @@ class PrescriptionLifecycleEvent(Base):
     __table_args__ = (
         CheckConstraint(
             "action IN ('version','renewal','reissue','cancel','discontinue',"
-            "'complete','superseded')",
+            "'complete','superseded','discard')",
             name="prescription_lifecycle_action",
         ),
         CheckConstraint(

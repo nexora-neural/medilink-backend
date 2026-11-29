@@ -57,7 +57,7 @@ is concealed with 404; known forbidden own operations return 403.
 | --- | --- |
 | active, previously confirmed/issued | version, renewal, reissue, cancel, discontinue, complete, subject to source/actor rules |
 | completed, previously confirmed/issued | version, renewal, reissue into a new draft; never reopen the same record |
-| draft | existing draft editor/confirmation/doctor issue; no ML-154 terminal/version action |
+| draft | existing draft editor/confirmation/doctor issue; no terminal/version action; author may discard an unissued linked draft |
 | cancelled, discontinued, superseded | retained history only; no reactivation/version action |
 
 One pending linked draft is allowed per predecessor. Repeating creation returns
@@ -85,7 +85,7 @@ Each write, private action row, audit event and dependent cancellation commits
 atomically. Audit failure rolls everything back. Draft replacement still returns
 retained review and lifecycle evidence. History-bearing linked drafts cannot be
 hard-deleted through the existing unreferenced-draft deletion route; their
-retained action references intentionally produce a conflict.
+retained action references intentionally produce a conflict. Use the owner-only discard route below for abandoned linked drafts.
 
 Cancellation, discontinuation, completion and supersession stop active/paused
 schedules and revoke created/claimed/confirmed pharmacy shares. Only future
@@ -126,3 +126,48 @@ python -m unittest tests.test_ml154_lifecycle_contract tests.test_ml154_lifecycl
 Database tests explicitly skip when their variables are missing. The packaged
 VALIDATION.md and logs contain the actual tested runtime, full-suite result and
 any baseline failures or optional verification that remains unrun.
+
+## PR82 — discard abandoned linked drafts
+
+`POST /api/v1/prescriptions/{prescription_id}/discard` accepts ReasonInput and
+optional If-Match. It returns **201 PrescriptionDraftDiscardRead** with only
+`id`, `status=cancelled`, and `version`. This is unpublished-work cleanup, not
+clinical cancellation or patient-record read authorization.
+
+Only the draft's author may discard it: an active patient with their current
+patient role/profile for their own patient-source draft, or an active currently
+verified doctor with the current doctor role who authored/prescribes that
+doctor-source draft. Patients cannot discard a doctor's reissue draft, and
+Admin/Super Admin roles provide no override. A doctor need not reopen expired
+consultation/consent merely to withdraw their own unissued work: no clinical
+patient data is returned and clinical read/issue permissions remain unchanged.
+
+The target must have a predecessor, status draft and issued_at null. The draft,
+items, original creation reason/event, predecessor link and existing audits are
+retained. Discard changes only that draft to cancelled, keeps issued_at null,
+increments version and appends a private discard reason/event plus a minimal
+prescription.draft.discarded audit event in one transaction. The original
+prescription, its status/version/content, schedules, logs and shares are not
+changed. Pending-draft detection already selects status draft, so the discarded
+row no longer blocks a replacement. It stays visible in authorized history.
+
+Retries with the same actor/reason return the same cleanup metadata without an
+extra event/version change. A stale supplied If-Match or changed retry reason
+returns 409. Issued/active records and ordinary unlinked drafts cannot use this
+path. Discarded drafts cannot be confirmed, issued, versioned, or hard-deleted.
+For an ordinary unlinked never-issued draft, use the existing unreferenced draft
+deletion flow. Active-record cancel/discontinue/complete rules are unchanged.
+
+Migration `ml154_discard` follows `ml154_lifecycle`. It permits cancelled,
+unissued **linked** drafts in the issue-time check and adds discard to retained
+action types. It does not fabricate clinical timestamps or rewrite existing
+records. Empty-database downgrade/reapply is supported; downgrade refuses when
+any discarded draft/history exists so rollback cannot silently erase or relabel
+that retained history.
+
+Regression coverage includes patient discard/replacement, doctor reissue
+abandonment after consent revocation followed by patient version creation,
+nonowner denial, current account/role/verification, audit rollback, retry/stale
+versions and concurrent discard-versus-confirm/create. Run `tests.test_ml154_discard`
+in addition to the original three ML-154 suites, using the same two dedicated
+PostgreSQL test URLs.

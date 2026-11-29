@@ -339,3 +339,115 @@ async def history(
     ).all()
     details = [await service.build_prescription_detail(session, row) for row in rows]
     return PrescriptionDetailPage(items=details, page=page, page_size=page_size, total=total)
+
+
+async def discard_draft(
+    *,
+    session: AsyncSession,
+    user: User,
+    request: Request,
+    prescription_id: UUID,
+    reason: str,
+    expected_version=None,
+):
+    """Withdraw only an owned, unissued linked draft without reading clinical data.
+
+    Cleanup of the author's unpublished draft needs no live consultation/grant.
+    Current account, role and doctor verification still apply; the result exposes
+    only draft ID/state/version, never revoked patient information. Parent rows,
+    item content, creation history and previous audits remain untouched.
+    """
+    from app.modules.clinical_records.repository import current_roles, verified_doctor
+    from app.modules.prescriptions.schemas import PrescriptionDraftDiscardRead
+    from app.modules.profiles.models import PatientProfile
+
+    try:
+        rx = await repository.lock_prescription(session, prescription_id)
+        owned = (
+            rx is not None
+            and rx.created_by == user.id
+            and (
+                rx.source == "patient"
+                and rx.patient_user_id == user.id
+                or rx.source == "doctor"
+                and rx.prescriber_user_id == user.id
+            )
+        )
+        if not owned:
+            fail(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
+        account = await session.scalar(
+            select(User.status).where(User.id == user.id).with_for_update(read=True)
+        )
+        roles = await current_roles(session, user.id)
+        if account != "active" or str(rx.source) not in roles:
+            raise service.forbidden(request)
+        if rx.source == "doctor":
+            if not await verified_doctor(session, user.id):
+                raise service.forbidden(request)
+        elif (
+            await session.scalar(
+                select(PatientProfile.user_id)
+                .where(PatientProfile.user_id == user.id)
+                .with_for_update(read=True)
+            )
+            is None
+        ):
+            raise service.forbidden(request)
+        check_version(request, rx, expected_version)
+        if rx.previous_prescription_id is None or rx.issued_at is not None:
+            fail(request, message="Only an unissued linked draft can be discarded.")
+        if rx.status == "cancelled":
+            previous = await session.scalar(
+                select(PrescriptionLifecycleEvent)
+                .where(
+                    PrescriptionLifecycleEvent.prescription_id == rx.id,
+                    PrescriptionLifecycleEvent.action == "discard",
+                    PrescriptionLifecycleEvent.actor_user_id == user.id,
+                    PrescriptionLifecycleEvent.reason == reason,
+                    PrescriptionLifecycleEvent.new_version == rx.version,
+                )
+                .limit(1)
+            )
+            if previous is None:
+                fail(request)
+            result = PrescriptionDraftDiscardRead(id=rx.id, status="cancelled", version=rx.version)
+            await session.commit()
+            return result
+        if rx.status != "draft":
+            fail(request, message="Only an unissued linked draft can be discarded.")
+        previous_version = rx.version
+        rx.status, rx.status_reason = "cancelled", reason
+        rx.updated_at = await session.scalar(select(func.clock_timestamp()))
+        rx.version += 1
+        await record(
+            session,
+            rx,
+            user,
+            "discard",
+            reason,
+            "draft",
+            previous_version,
+            rx.previous_prescription_id,
+        )
+        await append_event(
+            session,
+            actor_user_id=user.id,
+            action="prescription.draft.discarded",
+            target_type="prescriptions",
+            target_id=rx.id,
+            outcome="success",
+            request_id=request.state.request_id,
+            metadata={
+                "source": str(rx.source),
+                "previous_status": "draft",
+                "status": "cancelled",
+                "previous_version": previous_version,
+                "new_version": rx.version,
+            },
+        )
+        result = PrescriptionDraftDiscardRead(id=rx.id, status="cancelled", version=rx.version)
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise

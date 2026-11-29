@@ -24,6 +24,7 @@ from app.modules.prescriptions.schemas import (
     MedicinesReadPage,
     PrescriptionDetail,
     PrescriptionDetailPage,
+    PrescriptionDraftDiscardRead,
     PrescriptionInput,
     PrescriptionOcrDraftCreated,
     PrescriptionOcrDraftInput,
@@ -32,9 +33,9 @@ from app.modules.prescriptions.schemas import (
     PrescriptionOcrJobReadPage,
     PrescriptionOcrRetryInput,
     PrescriptionReasonInput,
-    PrescriptionVersionInput,
     PrescriptionReviewInput,
     PrescriptionReviewsRead,
+    PrescriptionVersionInput,
 )
 
 router = APIRouter(tags=["Prescriptions"])
@@ -434,9 +435,7 @@ async def review_patient_prescription_evidence(
     response: Response,
     session: SessionDep,
     current_user: UserDep,
-    idempotency_key: Annotated[
-        str, Header(alias="Idempotency-Key", min_length=8, max_length=128)
-    ],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
 ) -> PrescriptionReviewsRead:
     """Record a doctor's review without changing the patient's source data."""
     _reject_unknown_query(request, set())
@@ -767,3 +766,46 @@ async def get_prescription_history(
     )
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+async def discard_linked_prescription_draft(
+    prescription_id: UUID,
+    payload: PrescriptionReasonInput,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    current_user: UserDep,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> PrescriptionDraftDiscardRead:
+    expected = _lifecycle_expected_version(request, if_match)
+    result = await lifecycle.discard_draft(
+        session=session,
+        user=current_user,
+        request=request,
+        prescription_id=prescription_id,
+        reason=payload.reason,
+        expected_version=expected,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+router.add_api_route(
+    "/prescriptions/{prescription_id}/discard",
+    discard_linked_prescription_draft,
+    methods=["POST"],
+    operation_id="medilink_discard_linked_prescription_draft",
+    route_class_override=_LifecycleRoute,
+    response_model=PrescriptionDraftDiscardRead,
+    status_code=201,
+    summary="Discard an owned unissued linked prescription draft",
+    description=(
+        "Retain the cancelled draft, items, reasons and audit; leave its predecessor "
+        "unchanged. Owner cleanup only, with no clinical patient data in the result."
+    ),
+    dependencies=[Depends(require_authenticated_rate_limit)],
+    responses={
+        code: {"model": ClinicalWriteErrorResponse}
+        for code in (400, 401, 403, 404, 409, 422, 429, 500, 503)
+    },
+)

@@ -209,6 +209,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `GET /api/v1/prescriptions/{prescription_id}` | Read prescription and provenance | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → PrescriptionDetail (200) |
 | `PUT /api/v1/prescriptions/{prescription_id}/draft` | Replace own draft | Patient: own record or owner Doctor | PrescriptionInput → PrescriptionDetail (200) |
 | `DELETE /api/v1/prescriptions/{prescription_id}/draft` | Delete own unreferenced draft | Patient: own record or owner Doctor | No body → No body (204) |
+| `POST /api/v1/prescriptions/{prescription_id}/discard` | Discard own unissued linked draft; retain history | Author Patient for own patient-source draft or current verified author Doctor for own doctor-source draft | ReasonInput → PrescriptionDraftDiscardRead (201) |
 | `POST /api/v1/prescriptions/{prescription_id}/confirm` | Confirm patient-added draft | Patient: own record | No body → PrescriptionDetail (200) |
 | `POST /api/v1/prescriptions/{prescription_id}/issue` | Issue doctor prescription | Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → PrescriptionDetail (200) |
 | `POST /api/v1/prescriptions/{prescription_id}/reviews` | Review patient-added evidence | Verified Doctor: current category grant; clinical writes also require patient-approved consultation | PrescriptionReviewInput → PrescriptionReviewsRead (201) |
@@ -2348,3 +2349,18 @@ linked drafts. Terminal/superseded records never reopen. History reads require
 current category read permission; doctor writes require current consultation
 permission. Review the explicit state matrix and stored-consultation requirement
 in the implementation notes when integrating the UI.
+
+
+## ML-154 PR82 — abandoned linked drafts
+
+`POST /api/v1/prescriptions/{prescription_id}/discard` retains an owned unissued
+linked draft as cancelled, with issued_at null and an appended private discard
+event/reason and generic audit. The original prescription is unchanged. A
+discarded row is excluded from pending-draft blocking and cannot be issued or
+confirmed. The response has only id (UUID), status (cancelled), and version
+(integer). Current author account/role and doctor verification are required;
+cleanup does not require live clinical consent because no patient clinical data
+is returned and no original clinical content is changed. Nonowners, including
+the patient owning a doctor's reissue evidence, cannot discard that doctor's
+draft. Optional If-Match and same-reason retry rules follow lifecycle writes.
+See [permissions, migration and tests](../api/prescription-lifecycle.md#pr82--discard-abandoned-linked-drafts).

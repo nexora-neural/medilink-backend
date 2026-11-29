@@ -90,7 +90,8 @@ class Prescription(Base):
         ),
         CheckConstraint(
             "status NOT IN ('active','completed','discontinued','cancelled','superseded') "
-            "OR issued_at IS NOT NULL",
+            "OR issued_at IS NOT NULL "
+            "OR (status = 'cancelled' AND previous_prescription_id IS NOT NULL)",
             name=conv("ck_prescription_issue_time"),
         ),
         CheckConstraint(
