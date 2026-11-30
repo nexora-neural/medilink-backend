@@ -75,6 +75,24 @@ def confirmation_error(
     )
 
 
+def validate_reminder_suggestion_author(
+    request: Request,
+    source: str,
+    payload: PrescriptionInput,
+) -> None:
+    """Only an authorized doctor-source order may carry clinician suggestions."""
+
+    if source == "doctor" or not any(item.suggested_reminder_times for item in payload.items):
+        return
+    raise confirmation_error(
+        request,
+        422,
+        "VALIDATION_ERROR",
+        "Only a prescribing doctor can add reminder time suggestions.",
+        {"items": ["Reminder suggestions are available only on doctor-issued prescriptions."]},
+    )
+
+
 async def confirm_patient_draft(
     *,
     session: AsyncSession,
@@ -141,6 +159,7 @@ async def confirm_patient_draft(
                     for item in detail.items
                 ],
             )
+            validate_reminder_suggestion_author(request, "patient", payload)
         except (ValidationError, ValueError):
             raise confirmation_error(
                 request,
@@ -221,9 +240,7 @@ async def review_patient_evidence(
     try:
         prescription = await repository.lock_prescription(session, prescription_id)
         if prescription is None:
-            raise confirmation_error(
-                request, 404, "RESOURCE_NOT_FOUND", "Prescription not found."
-            )
+            raise confirmation_error(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
 
         # Conceal whether a prescription exists from actors who cannot see it.
         # A doctor with read access but no active consultation gets 403 below,
@@ -298,6 +315,7 @@ async def review_patient_evidence(
             return result
 
         source = getattr(prescription.source, "value", prescription.source)
+
         prescription_status = getattr(prescription.status, "value", prescription.status)
         if (
             source != "patient"
@@ -586,6 +604,8 @@ async def replace_prescription_draft(
 
         if authorized_source != source:
             raise forbidden(request)
+
+        validate_reminder_suggestion_author(request, source, payload)
 
         # Recheck permission for a replacement consultation, if supplied.
         if payload.consultation_id != prescription.consultation_id:
@@ -999,6 +1019,8 @@ async def create_draft(
             clinical_write=True,
         )
 
+        validate_reminder_suggestion_author(request, source, payload)
+
         await validate_draft_references(
             session,
             request=request,
@@ -1244,6 +1266,7 @@ async def issue_prescription(
             "quantity",
             "quantity_unit",
             "is_prn",
+            "suggested_reminder_times",
         }
 
         try:

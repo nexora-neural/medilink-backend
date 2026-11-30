@@ -15,6 +15,7 @@ from app.modules.identity.authorization import (
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.medication import repository
 from app.modules.medication.enum import DoseStatus, ScheduleStatus
+from app.modules.medication.frequency import DAILY_COUNTS
 from app.modules.medication.models import (
     DoseOccurrence,
     MedicationLog,
@@ -32,30 +33,6 @@ from app.modules.medication.schemas import (
 )
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
-
-# Accept only explicit daily fixed-time frequencies, never interval/weekly/taper
-# instructions. Mapping validates count; it does not suggest or infer dose times.
-DAILY_COUNTS = {
-    "daily": 1,
-    "once daily": 1,
-    "once a day": 1,
-    "1/day": 1,
-    "od": 1,
-    "twice daily": 2,
-    "twice a day": 2,
-    "2/day": 2,
-    "bd": 2,
-    "bid": 2,
-    "three times daily": 3,
-    "three times a day": 3,
-    "3/day": 3,
-    "tds": 3,
-    "tid": 3,
-    "four times daily": 4,
-    "four times a day": 4,
-    "4/day": 4,
-    "qid": 4,
-}
 
 
 class MedicationScheduleError(Exception):
@@ -652,6 +629,7 @@ async def list_responses(session, actor, occurrence_id, page, page_size, request
 async def get_adherence(session, actor, patient_id, query, request_id):
     """Count each eligible occurrence once, using the current correction head."""
     from sqlalchemy.orm import aliased
+
     from app.modules.medication.schemas import AdherenceRead
     from app.modules.prescriptions.core_models import PrescriptionItem
 
@@ -676,7 +654,10 @@ async def get_adherence(session, actor, patient_id, query, request_id):
                 select(current_response, func.count(DoseOccurrence.id))
                 .select_from(DoseOccurrence)
                 .join(MedicationSchedule, MedicationSchedule.id == DoseOccurrence.schedule_id)
-                .join(PrescriptionItem, PrescriptionItem.id == MedicationSchedule.prescription_item_id)
+                .join(
+                    PrescriptionItem,
+                    PrescriptionItem.id == MedicationSchedule.prescription_item_id,
+                )
                 .where(
                     MedicationSchedule.patient_user_id == patient_id,
                     PrescriptionItem.is_prn.is_(False),
@@ -688,20 +669,31 @@ async def get_adherence(session, actor, patient_id, query, request_id):
                 .group_by(current_response)
             )
         ).all()
-        counts_by_response = {str(response): count for response, count in counts if response is not None}
+        counts_by_response = {
+            str(response): count for response, count in counts if response is not None
+        }
         taken = counts_by_response.get("taken", 0)
         skipped = counts_by_response.get("skipped", 0)
         unreported = sum(count for response, count in counts if response is None)
         eligible = taken + skipped + unreported
         result = AdherenceRead(
-            period_from=query.from_, period_to=query.to, taken=taken, skipped=skipped,
-            unreported=unreported, eligible=eligible,
+            period_from=query.from_,
+            period_to=query.to,
+            taken=taken,
+            skipped=skipped,
+            unreported=unreported,
+            eligible=eligible,
             percentage=(taken * 100.0 / eligible if eligible else None),
         )
         await append_event(
-            session, action="medication_adherence.viewed", target_type="patient_record",
-            target_id=patient_id, actor_user_id=actor.id, outcome="success",
-            request_id=request_id, metadata={},
+            session,
+            action="medication_adherence.viewed",
+            target_type="patient_record",
+            target_id=patient_id,
+            actor_user_id=actor.id,
+            outcome="success",
+            request_id=request_id,
+            metadata={},
         )
         await session.commit()
         return result

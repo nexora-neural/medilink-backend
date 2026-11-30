@@ -96,9 +96,7 @@ async def create_job(
     idempotency_key: str,
 ) -> PrescriptionOcrJobRead:
     try:
-        await _require_own_patient(
-            session, user=user, request=request, patient_id=patient_id
-        )
+        await _require_own_patient(session, user=user, request=request, patient_id=patient_id)
         document = await session.scalar(
             select(Document)
             .where(
@@ -122,9 +120,7 @@ async def create_job(
         )
         digest = request_digest(payload.model_dump(mode="json"))
         try:
-            previous = await lock_and_replay(
-                session, scope, digest, _fetch_idempotency_one
-            )
+            previous = await lock_and_replay(session, scope, digest, _fetch_idempotency_one)
         except IdempotencyConflict:
             raise _error(
                 request,
@@ -239,9 +235,7 @@ async def read_job(
     )
     if job is None or user.id != job.patient_user_id:
         raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
-    await _require_own_patient(
-        session, user=user, request=request, patient_id=job.patient_user_id
-    )
+    await _require_own_patient(session, user=user, request=request, patient_id=job.patient_user_id)
     return _job_read(job)
 
 
@@ -325,9 +319,7 @@ async def create_reviewed_draft(
         )
         digest = request_digest(payload.model_dump(mode="json"))
         try:
-            previous = await lock_and_replay(
-                session, scope, digest, _fetch_idempotency_one
-            )
+            previous = await lock_and_replay(session, scope, digest, _fetch_idempotency_one)
         except IdempotencyConflict:
             raise _error(
                 request,
@@ -366,6 +358,7 @@ async def create_reviewed_draft(
             original_document_id=job.original_document_id,
             items=payload.items,
         )
+        prescription_service.validate_reminder_suggestion_author(request, "patient", draft_payload)
         await prescription_service.validate_draft_references(
             session,
             request=request,
@@ -385,9 +378,7 @@ async def create_reviewed_draft(
         prescription_detail: PrescriptionDetail = (
             await prescription_service.build_prescription_detail(session, prescription)
         )
-        result = PrescriptionOcrDraftCreated(
-            job=_job_read(job), prescription=prescription_detail
-        )
+        result = PrescriptionOcrDraftCreated(job=_job_read(job), prescription=prescription_detail)
         await append_event(
             session,
             actor_user_id=user.id,

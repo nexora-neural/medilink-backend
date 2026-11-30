@@ -1,11 +1,12 @@
 """Shared medicine catalogue and prescription database models."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
 from sqlalchemy import (
+    ARRAY,
     Boolean,
     CheckConstraint,
     Date,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Text,
+    Time,
     text,
 )
 from sqlalchemy.dialects.postgresql import ENUM
@@ -194,6 +196,11 @@ class PrescriptionItem(Base):
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
     quantity_unit: Mapped[str | None] = mapped_column(Text)
     is_prn: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    suggested_reminder_times: Mapped[list[time]] = mapped_column(
+        ARRAY(Time(timezone=False)),
+        nullable=False,
+        server_default=text("'{}'::time[]"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
