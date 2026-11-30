@@ -112,7 +112,7 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
             await self.session.flush()
         return user
 
-    async def _create_verification_evidence(self, filename, content):
+    async def _create_verification_evidence(self, filename, content, *, include_sha256=True):
         document = Document(
             owner_user_id=self.applicant.id,
             uploaded_by=self.applicant.id,
@@ -123,7 +123,7 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
             storage_key=f"test/{uuid4()}",
             media_type="application/pdf",
             byte_size=len(content),
-            sha256=hashlib.sha256(content).hexdigest(),
+            sha256=hashlib.sha256(content).hexdigest() if include_sha256 else None,
         )
         self.session.add(document)
         await self.session.flush()
@@ -462,6 +462,104 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
             ) is not None,
             True,
         )
+
+    async def test_hashless_previous_evidence_rejects_identical_content_with_renamed_file(self):
+        original_content = b"%PDF-1.4\nlegacy evidence with missing digest\n%%EOF\n"
+        original = await self._create_verification_evidence(
+            "original-evidence.pdf", original_content, include_sha256=False
+        )
+        self.session.add(
+            VerificationApplicationDocument(
+                application_id=self.application_id,
+                document_id=original.id,
+                attached_by=self.applicant.id,
+            )
+        )
+        await self.session.flush()
+        decision = await self.client.post(
+            f"{BASE_PATH}/{self.application_id}/decision",
+            json={"status": "more_info_requested", "reason": "Upload another document."},
+        )
+        self.assertEqual(decision.status_code, 201, decision.text)
+
+        renamed_duplicate = await self._create_verification_evidence(
+            "renamed-evidence.pdf", original_content
+        )
+        renamed_duplicate_id = renamed_duplicate.id
+        await self.session.commit()
+        self.actor = self.applicant
+
+        with TemporaryDirectory(prefix="ml269_hashless_duplicate_") as directory:
+            stored_file = Path(directory) / "legacy-evidence.pdf"
+            stored_file.write_bytes(original_content)
+            with patch(
+                "app.modules.verification.service.storage.get_download_path",
+                return_value=stored_file,
+            ):
+                response = await self.client.post(
+                    "/api/v1/verification-applications",
+                    json={
+                        "role": "doctor",
+                        "registration_number": "SLMC-ML48-TEST",
+                        "evidence_document_ids": [str(renamed_duplicate_id)],
+                    },
+                )
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["code"], "INVALID_STATE")
+        await self.session.refresh(self.application)
+        await self.session.refresh(self.profile)
+        self.assertEqual(self.application.status, "more_info_requested")
+        self.assertEqual(self.profile.verification_status, "more_info_requested")
+
+    async def test_hashless_previous_evidence_allows_different_content_with_same_metadata(
+        self,
+    ):
+        original_content = b"%PDF-1.4\nolder evidence bytes here\n%%EOF\n"
+        additional_content = b"%PDF-1.4\nnewer evidence bytes here\n%%EOF\n"
+        self.assertEqual(len(original_content), len(additional_content))
+        original = await self._create_verification_evidence(
+            "evidence.pdf", original_content, include_sha256=False
+        )
+        self.session.add(
+            VerificationApplicationDocument(
+                application_id=self.application_id,
+                document_id=original.id,
+                attached_by=self.applicant.id,
+            )
+        )
+        await self.session.flush()
+        decision = await self.client.post(
+            f"{BASE_PATH}/{self.application_id}/decision",
+            json={"status": "more_info_requested", "reason": "Upload an updated document."},
+        )
+        self.assertEqual(decision.status_code, 201, decision.text)
+
+        different_content_same_metadata = await self._create_verification_evidence(
+            "evidence.pdf", additional_content
+        )
+        document_id = different_content_same_metadata.id
+        await self.session.commit()
+        self.actor = self.applicant
+
+        with TemporaryDirectory(prefix="ml269_hashless_distinct_") as directory:
+            stored_file = Path(directory) / "legacy-evidence.pdf"
+            stored_file.write_bytes(original_content)
+            with patch(
+                "app.modules.verification.service.storage.get_download_path",
+                return_value=stored_file,
+            ):
+                response = await self.client.post(
+                    "/api/v1/verification-applications",
+                    json={
+                        "role": "doctor",
+                        "registration_number": "SLMC-ML48-TEST",
+                        "evidence_document_ids": [str(document_id)],
+                    },
+                )
+
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["status"], "pending")
 
     async def test_rejected_applicant_remains_without_role_and_cannot_use_clinical_flow(self):
         response = await self.client.post(

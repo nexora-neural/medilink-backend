@@ -131,19 +131,19 @@ async def get_application_documents(db: AsyncSession, application_id: UUID) -> l
     return list(result.all())
 
 
-async def get_application_evidence_metadata(
+async def get_application_evidence_documents(
     db: AsyncSession, application_id: UUID
-) -> list[tuple[str | None, str, int]]:
-    """Return content identity metadata for evidence attached to an application."""
-    result = await db.execute(
-        select(Document.sha256, Document.original_filename, Document.byte_size)
+) -> list[Document]:
+    """Return evidence documents attached to an application."""
+    result = await db.scalars(
+        select(Document)
         .join(
             VerificationApplicationDocument,
             VerificationApplicationDocument.document_id == Document.id,
         )
         .where(VerificationApplicationDocument.application_id == application_id)
     )
-    return [(sha256, filename, byte_size) for sha256, filename, byte_size in result.all()]
+    return list(result.all())
 
 
 async def get_owned_evidence(db: AsyncSession, document_id: UUID, user_id: UUID) -> Document | None:

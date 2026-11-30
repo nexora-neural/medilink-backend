@@ -1,13 +1,16 @@
 """Business rules and orchestration for professional verification."""
 
+import hashlib
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.audit.service import append_event
+from app.modules.documents import storage
 from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
 from app.modules.identity.models import Role, User, UserRole
@@ -45,13 +48,20 @@ def _error(request: Request, status: int, code: str, message: str) -> Authentica
     )
 
 
-def _is_same_evidence(document: Document, previous: tuple[str | None, str, int]) -> bool:
-    previous_sha256, previous_filename, previous_byte_size = previous
-    if document.sha256 is not None and previous_sha256 is not None:
-        return document.sha256.casefold() == previous_sha256.casefold()
-    return (
-        document.original_filename.casefold() == previous_filename.casefold()
-        and document.byte_size == previous_byte_size
+def _stored_evidence_sha256(storage_key: str, byte_size: int) -> str:
+    path = storage.get_download_path(storage_key, expected_size=byte_size)
+    digest = hashlib.sha256()
+    with path.open("rb") as stored_file:
+        while chunk := stored_file.read(64 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def _evidence_sha256(document: Document) -> str:
+    if document.sha256 is not None:
+        return document.sha256.casefold()
+    return await run_in_threadpool(
+        _stored_evidence_sha256, document.storage_key, document.byte_size
     )
 
 
@@ -269,12 +279,25 @@ async def submit_application(
 
         latest_application = existing[0] if existing else None
         if latest_application is not None and latest_application.status == "more_info_requested":
-            previous_evidence = await repository.get_application_evidence_metadata(
+            previous_evidence = await repository.get_application_evidence_documents(
                 db, latest_application.id
             )
+            try:
+                previous_digests = {
+                    await _evidence_sha256(document) for document in previous_evidence
+                }
+                submitted_digests = [
+                    await _evidence_sha256(document) for document in submitted_evidence
+                ]
+            except (OSError, ValueError):
+                raise _error(
+                    request,
+                    503,
+                    "SERVICE_UNAVAILABLE",
+                    "Previously submitted evidence could not be verified. Please try again later.",
+                ) from None
             has_additional_evidence = any(
-                not any(_is_same_evidence(document, previous) for previous in previous_evidence)
-                for document in submitted_evidence
+                digest not in previous_digests for digest in submitted_digests
             )
             if not has_additional_evidence:
                 raise _error(

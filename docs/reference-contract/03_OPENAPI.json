@@ -1595,7 +1595,7 @@
           "Verification"
         ],
         "summary": "Submit verification application",
-        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation. After the latest application is marked more_info_requested, resubmission requires at least one evidence file with content not already attached to that application. Otherwise the API returns 409 INVALID_STATE and leaves the application in more_info_requested. A successful resubmission creates a pending application and retains the prior review history.",
+        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation. After the latest application is marked more_info_requested, resubmission requires at least one evidence file with content not already attached to that application, compared by SHA-256 digest rather than filename or size. For legacy attached files without a stored digest, the server computes it from the protected stored file. If that file cannot be read for verification, the API returns 503 SERVICE_UNAVAILABLE without changing application state. Otherwise, re-uploading only existing content returns 409 INVALID_STATE and leaves the application in more_info_requested. A successful resubmission creates a pending application and retains the prior review history.",
         "security": [
           {
             "FirebaseBearer": []
@@ -1684,6 +1684,16 @@
           },
           "500": {
             "description": "Unexpected failure with safe request_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Required infrastructure or stored evidence verification unavailable",
             "content": {
               "application/json": {
                 "schema": {
