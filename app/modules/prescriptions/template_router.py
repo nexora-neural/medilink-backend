@@ -54,12 +54,23 @@ router = APIRouter(
     tags=["Prescriptions"],
     route_class=TemplateRoute,
     responses={
-        400: {"model": ClinicalWriteErrorResponse, "description": "Malformed request JSON"},
-        422: {"model": ClinicalWriteErrorResponse, "description": "Invalid request input"},
+        code: {
+            "model": ClinicalWriteErrorResponse,
+            "description": description,
+        }
+        for code, description in {
+            400: "Invalid action or malformed request",
+            401: "Missing/invalid identity",
+            403: "Permission denied or inactive verification/account/organization",
+            404: "Resource absent or not visible",
+            409: "State conflict, stale version, duplicate or idempotency mismatch",
+            422: "Field/business validation failed",
+            429: "Rate limit exceeded",
+            500: "Unexpected failure with safe request_id",
+        }.items()
     },
     dependencies=[Depends(require_authenticated_rate_limit)],
 )
-
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 UserDep = Annotated[User, Depends(get_current_user)]
 
