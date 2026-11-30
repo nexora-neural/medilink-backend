@@ -216,3 +216,27 @@ class MedicationLogsReadPage(BaseModel):
     page: int
     page_size: int
     total: int
+
+
+class AdherenceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    from_: AwareDatetime = Field(alias="from")
+    to: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_period(self):
+        if self.from_ >= self.to:
+            raise ValueError("from must be earlier than to.")
+        return self
+
+
+class AdherenceRead(BaseModel):
+    period_from: AwareDatetime
+    period_to: AwareDatetime
+    taken: int
+    skipped: int
+    unreported: int
+    eligible: int
+    percentage: float | None
+    label: Literal["Patient-reported adherence"] = "Patient-reported adherence"
