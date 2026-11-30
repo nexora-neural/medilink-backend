@@ -1402,6 +1402,17 @@
           "is_prn": {
             "type": "boolean",
             "title": "Is Prn"
+          },
+          "suggested_reminder_times": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "time"
+            },
+            "title": "Suggested Reminder Times",
+            "description": "Optional clinician-authored non-clinical reminder suggestions. Patients must confirm reminder times before a schedule is saved.",
+            "maxItems": 4,
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -1513,6 +1524,15 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "suggested_reminder_times": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "time"
+            },
+            "title": "Suggested Reminder Times",
+            "description": "Optional clinician-authored non-clinical reminder suggestions; these do not change prescription directions."
           }
         },
         "type": "object",
@@ -1529,7 +1549,8 @@
           "quantity",
           "quantity_unit",
           "is_prn",
-          "created_at"
+          "created_at",
+          "suggested_reminder_times"
         ],
         "title": "PrescriptionItemRead"
       },

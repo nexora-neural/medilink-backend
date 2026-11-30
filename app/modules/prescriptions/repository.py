@@ -170,6 +170,7 @@ async def create_prescription_items(
             quantity=item.quantity,
             quantity_unit=item.quantity_unit,
             is_prn=item.is_prn,
+            suggested_reminder_times=item.suggested_reminder_times,
         )
         for item in items
     ]

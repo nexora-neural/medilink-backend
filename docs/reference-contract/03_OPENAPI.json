@@ -6248,7 +6248,7 @@
           "Prescriptions"
         ],
         "summary": "Confirm patient-added draft",
-        "description": "Allowed actor: Patient: own record. Sets active/issued_at for personal use; source remains patient, not clinically verified. Requires item review. Explicit bodyless patient action after review of 1\u2013100 saved items. No query fields. State-idempotent retry returns the current active patient-source record without another transition or audit event. Terminal states return 409. Confirmation does not authorize clinical issue or dispensing.",
+        "description": "Allowed actor: Patient: own record. Sets active/issued_at for personal use; source remains patient, not clinically verified. Requires item review. Explicit bodyless patient action after review of 1–100 saved items. No query fields. State-idempotent retry returns the current active patient-source record without another transition or audit event. Terminal states return 409. Confirmation does not authorize clinical issue or dispensing.",
         "security": [
           {
             "FirebaseBearer": []
@@ -21108,6 +21108,17 @@
           },
           "is_prn": {
             "type": "boolean"
+          },
+          "suggested_reminder_times": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "time"
+            },
+            "title": "Suggested Reminder Times",
+            "description": "Optional clinician-authored non-clinical reminder suggestions. Patients must confirm reminder times before a schedule is saved.",
+            "maxItems": 4,
+            "default": []
           }
         },
         "required": [
