@@ -53,3 +53,15 @@ Never point it at a database containing real users or clinical records.
 The tests override Firebase identity and quotas; database authorization,
 constraints, transactions and business audits are real. Live Firebase and
 frontend integration require separate deployment verification.
+
+## PR95 contract corrections
+
+Router-level validation rejects unknown query parameters on all seven operations.
+A supplied body on confirm is rejected with the documented 400 response; an
+empty request remains valid. Runtime OpenAPI publishes medilink_078 through
+medilink_084 and the documented eight error responses. Revoke uses ReasonInput
+with a trimmed nonblank reason of at most 1000 characters.
+
+The ML-156 prescription sharing workflow runs the sharing contract, real
+PostgreSQL, lifecycle and concurrency suites against three disposable
+PostgreSQL 17 databases. It complements PV-07 and Windows backup checks.
