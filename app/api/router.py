@@ -18,6 +18,7 @@ from app.modules.operations.router import router as operations_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.prescriptions.router import medicine_router
 from app.modules.prescriptions.router import router as prescriptions_router
+from app.modules.prescriptions.share_router import router as share_router
 from app.modules.profiles.availability import router as availability_router
 from app.modules.profiles.doctor_qr.router import router as doctor_qr_router
 from app.modules.profiles.router import router as profiles_router
@@ -27,6 +28,7 @@ from app.modules.verification.router import router as verification_router
 api_router = APIRouter()
 
 for module_router in (
+    share_router,
     identity_router,
     profiles_router,
     availability_router,
