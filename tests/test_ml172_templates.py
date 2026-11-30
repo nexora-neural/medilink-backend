@@ -1,0 +1,222 @@
+"""ML-172 shortcut ownership, state and prescription safety regressions."""
+
+from contextlib import ExitStack
+from unittest import TestCase, skipUnless
+from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+
+from app.modules.audit.models import AuditEvent
+from app.modules.prescriptions import template_repository, template_service
+from app.modules.prescriptions.core_models import Prescription
+from app.modules.prescriptions.template_history_models import PrescriptionTemplateHistory
+from tests import test_ml154_lifecycle_contract as contract
+from tests.ml154_fixtures import URL, LifecycleFixture
+
+ROOT = "/api/v1/me/prescription-templates"
+ITEM = {
+    "medicine_name_snapshot": "Synthetic medicine",
+    "dose_text": "One",
+    "frequency": "daily",
+    "is_prn": False,
+}
+
+
+class TemplateContractTests(TestCase):
+    def setUp(self):
+        contract.LifecycleContractTests.setUp(self)
+
+    def test_invalid_inputs_rejected_before_writes(self):
+        for body in [
+            {"name": " ", "template_type": "template", "items": [ITEM]},
+            {"name": "Good", "template_type": "template", "items": []},
+            {
+                "name": "Good",
+                "template_type": "template",
+                "items": [ITEM],
+                "patient_id": str(uuid4()),
+            },
+        ]:
+            self.assertEqual(self.client.post(ROOT, json=body).status_code, 422)
+        path = f"/api/v1/prescription-templates/{uuid4()}"
+        for body in [{}, {"items": None}, {"name": " "}, {"status": "active"}]:
+            self.assertEqual(self.client.patch(path, json=body).status_code, 422)
+        self.assertEqual(self.client.post(path + "/archive", json={"reason": " "}).status_code, 422)
+
+    def test_malformed_json_returns_400_without_calling_services(self):
+        path = f"/api/v1/prescription-templates/{uuid4()}"
+        with ExitStack() as stack:
+            writes = [
+                stack.enter_context(patch.object(template_service, name, new_callable=AsyncMock))
+                for name in ("create_template", "edit_template", "archive_template")
+            ]
+            for method, url in [("POST", ROOT), ("PATCH", path), ("POST", path + "/archive")]:
+                for body in ("{", '{"name":"PRIVATE_SYNTHETIC_VALUE",}'):
+                    with self.subTest(method=method, url=url, body=body):
+                        result = self.client.request(
+                            method,
+                            url,
+                            content=body,
+                            headers={"Content-Type": "application/json"},
+                        )
+                        self.assertEqual(result.status_code, 400, result.text)
+                        self.assertEqual(result.json()["code"], "INVALID_REQUEST")
+                        self.assertEqual(
+                            result.json()["field_errors"], {"request": ["Invalid JSON body."]}
+                        )
+                        self.assertEqual(
+                            result.json()["request_id"], result.headers["X-Request-ID"]
+                        )
+                        self.assertEqual(result.headers["Cache-Control"], "no-store")
+                        self.assertNotIn("PRIVATE_SYNTHETIC_VALUE", result.text)
+            for write in writes:
+                write.assert_not_awaited()
+
+    def test_openapi_has_required_routes(self):
+        paths = self.client.get("/openapi.json").json()["paths"]
+        self.assertEqual(set(paths[ROOT]) & {"get", "post"}, {"get", "post"})
+        self.assertIn("patch", paths["/api/v1/prescription-templates/{template_id}"])
+        self.assertIn("post", paths["/api/v1/prescription-templates/{template_id}/archive"])
+
+
+@skipUnless(URL, "Set ML154_TEST_DATABASE_URL to a migrated disposable test database")
+class TemplatePostgresTests(LifecycleFixture):
+    async def test_owned_crud_archive_and_no_prescriptions_created(self):
+        self.actor = self.doctor
+        before = await self.db.scalar(select(func.count()).select_from(Prescription))
+        body = {"name": " Example ", "template_type": "favourite", "items": [ITEM]}
+        result = await self.client.post(ROOT, json=body)
+        self.assertEqual(result.status_code, 201, result.text)
+        row = result.json()["template"]
+        self.assertEqual(row["name"], "Example")
+        self.assertEqual(row["doctor_user_id"], str(self.doctor.id))
+        path = f"/api/v1/prescription-templates/{row['id']}"
+        duplicate = await self.client.post(ROOT, json={**body, "name": "example"})
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        listing = await self.client.get(ROOT + "?template_type=favourite&status=active")
+        self.assertEqual(listing.json()["total"], 1)
+        changed = await self.client.patch(
+            path, json={"name": "Updated", "items": [{**ITEM, "dose_text": "Two"}]}
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["template"]["items"][0]["dose_text"], "Two")
+        self.actor = self.patient
+        self.assertEqual((await self.client.get(ROOT)).status_code, 403)
+        self.actor = self.doctor
+        archived = await self.client.post(path + "/archive", json={"reason": "No longer needed"})
+        self.assertEqual(archived.status_code, 201, archived.text)
+        self.assertEqual(archived.json()["template"]["status"], "archived")
+        history = (
+            await self.db.scalars(
+                select(PrescriptionTemplateHistory).where(
+                    PrescriptionTemplateHistory.template_id == UUID(row["id"])
+                )
+            )
+        ).all()
+        by_action = {entry.action: entry for entry in history}
+        self.assertEqual(len(history), 3)
+        created, updated, archive = [by_action[k] for k in ("created", "updated", "archived")]
+        self.assertEqual(created.after_snapshot["items"][0]["dose_text"], "One")
+        self.assertEqual(updated.before_snapshot, created.after_snapshot)
+        self.assertEqual(updated.after_snapshot["items"][0]["dose_text"], "Two")
+        self.assertEqual(archive.before_snapshot, updated.after_snapshot)
+        self.assertEqual(archive.after_snapshot["status"], "archived")
+        self.assertEqual(archive.reason, "No longer needed")
+        self.assertTrue(all(entry.actor_user_id == self.doctor.id for entry in history))
+        for statement in [
+            "UPDATE prescription_template_history SET reason = 'tampered'",
+            "DELETE FROM prescription_template_history",
+            "TRUNCATE prescription_template_history",
+        ]:
+            with self.assertRaises(DBAPIError):
+                async with self.db.begin_nested():
+                    await self.db.execute(text(statement))
+
+        self.assertEqual((await self.client.patch(path, json={"name": "Again"})).status_code, 409)
+        self.assertEqual((await self.client.get(ROOT + "?status=archived")).json()["total"], 1)
+        self.assertEqual(
+            await self.db.scalar(select(func.count()).select_from(Prescription)), before
+        )
+        events = (
+            await self.db.scalars(
+                select(AuditEvent.action).where(
+                    AuditEvent.target_type == "prescription_templates",
+                    AuditEvent.target_id == UUID(row["id"]),
+                )
+            )
+        ).all()
+        self.assertEqual(
+            set(events),
+            {
+                "prescription_template.created",
+                "prescription_template.updated",
+                "prescription_template.archived",
+            },
+        )
+
+    async def test_another_verified_doctor_cannot_edit(self):
+        from tests.test_ml155_schedules_postgres import SchedulePostgresTests
+
+        self.actor = self.doctor
+        result = await self.client.post(
+            ROOT, json={"name": "Private", "template_type": "template", "items": [ITEM]}
+        )
+        self.assertEqual(result.status_code, 201, result.text)
+        template_id = result.json()["template"]["id"]
+        self.actor = await SchedulePostgresTests.user(self, "doctor")
+        await self.db.commit()
+        self.assertEqual((await self.client.get(ROOT)).json()["total"], 0)
+        self.assertEqual(
+            (
+                await self.client.patch(
+                    f"/api/v1/prescription-templates/{template_id}", json={"name": "Stolen"}
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    f"/api/v1/prescription-templates/{template_id}/archive", json={"reason": "No"}
+                )
+            ).status_code,
+            404,
+        )
+
+    async def test_history_failure_rolls_back_items_and_audit(self):
+        self.actor = self.doctor
+        created = await self.client.post(
+            ROOT, json={"name": "Atomic", "template_type": "template", "items": [ITEM]}
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        template_id = created.json()["template"]["id"]
+        original_append = template_repository.append_history
+
+        async def fail_after_history(*args, **kwargs):
+            await original_append(*args, **kwargs)
+            raise RuntimeError("Synthetic history failure")
+
+        with patch.object(template_repository, "append_history", fail_after_history):
+            result = await self.client.patch(
+                f"/api/v1/prescription-templates/{template_id}",
+                json={"name": "Should roll back", "items": [{**ITEM, "dose_text": "Changed"}]},
+            )
+        self.assertEqual(result.status_code, 500, result.text)
+        listing = await self.client.get(ROOT)
+        row = listing.json()["items"][0]
+        self.assertEqual(row["name"], "Atomic")
+        self.assertEqual(row["items"][0]["dose_text"], "One")
+        count = await self.db.scalar(
+            select(func.count())
+            .select_from(PrescriptionTemplateHistory)
+            .where(PrescriptionTemplateHistory.template_id == UUID(template_id))
+        )
+        self.assertEqual(count, 1)
+        events = (
+            await self.db.scalars(
+                select(AuditEvent.action).where(AuditEvent.target_id == UUID(template_id))
+            )
+        ).all()
+        self.assertEqual(events, ["prescription_template.created"])
