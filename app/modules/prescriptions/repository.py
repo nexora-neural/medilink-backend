@@ -100,6 +100,25 @@ async def lock_prescription(
     return await session.scalar(statement)
 
 
+async def lock_prescription_for_read(
+    session: AsyncSession,
+    prescription_id: UUID,
+) -> Prescription | None:
+    """Take a shared parent lock while reading one consistent prescription view.
+
+    Prescription writers lock this same row before changing its version or
+    items. The shared lock lets concurrent exports proceed while preventing a
+    writer from changing the projection until the export transaction ends.
+    """
+    statement = (
+        select(Prescription)
+        .where(Prescription.id == prescription_id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
+
+
 async def prescription_has_scheduled_items(
     session: AsyncSession,
     prescription_id,
