@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.service import append_event
@@ -305,6 +307,49 @@ async def _persist_lab_report(
     )
 
 
+async def _correction_upload_fingerprint(
+    upload: UploadFile,
+    *,
+    patient_id: UUID,
+    document_type: str,
+    media_type: str,
+    supersedes_id: UUID | None,
+    stage_for_report: bool,
+) -> str:
+    digest = hashlib.sha256()
+    size = 0
+
+    await upload.seek(0)
+    try:
+        while chunk := await upload.read(64 * 1024):
+            size += len(chunk)
+            if size > 10_485_760:
+                _reject(
+                    413,
+                    "VALIDATION_ERROR",
+                    "File size limit exceeded.",
+                )
+            digest.update(chunk)
+    finally:
+        await upload.seek(0)
+
+    payload = {
+        "patient_id": str(patient_id),
+        "document_type": document_type,
+        "media_type": media_type,
+        "filename": Path(upload.filename or "document").name[:255],
+        "sha256": digest.hexdigest(),
+        "supersedes_id": str(supersedes_id) if supersedes_id else None,
+        "stage_for_report": stage_for_report,
+    }
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 async def upload_document(
     db: AsyncSession,
     user: User,
@@ -319,6 +364,7 @@ async def upload_document(
     supersedes_id: UUID | None = None,
     correction_reason: str | None = None,
     stage_for_report: bool = False,
+    idempotency_key: UUID | None = None,
 ) -> Document:
 
     if stage_for_report and (
@@ -537,6 +583,81 @@ async def upload_document(
                 "A replacement already exists.",
             )
 
+    document_id = uuid4()
+    upload_fingerprint = None
+
+    if idempotency_key is not None:
+        patient_replacement_upload = (
+            patient_id == user.id
+            and supersedes_id is None
+            and not stage_for_report
+        )
+        laboratory_correction_upload = (
+            patient_id is not None
+            and patient_id != user.id
+            and supersedes_id is not None
+            and stage_for_report
+        )
+
+        if (
+            patient_id is None
+            or document_type != "report"
+            or upload_request_id is not None
+            or verification_application_id is not None
+            or correction_reason is not None
+            or not (
+                patient_replacement_upload
+                or laboratory_correction_upload
+            )
+        ):
+            _reject(
+                422,
+                "VALIDATION_ERROR",
+                "Idempotency is supported for report replacement uploads only.",
+            )
+
+        document_id = uuid5(
+            user.id,
+            f"report-correction-upload:{idempotency_key}",
+        )
+        lock_id = int.from_bytes(
+            hashlib.sha256(document_id.bytes).digest()[:8],
+            byteorder="big",
+            signed=True,
+        )
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:lock_id)"),
+            {"lock_id": lock_id},
+        )
+
+        upload_fingerprint = await _correction_upload_fingerprint(
+            upload,
+            patient_id=patient_id,
+            document_type=document_type,
+            media_type=media_type,
+            supersedes_id=supersedes_id,
+            stage_for_report=stage_for_report,
+        )
+
+        existing = await repository.document_by_id(db, document_id)
+        if existing is not None:
+            if (
+                existing.uploaded_by != user.id
+                or existing.upload_fingerprint != upload_fingerprint
+            ):
+                _reject(
+                    409,
+                    "INVALID_STATE",
+                    "The upload key was already used with different content.",
+                )
+            if existing.status != DocumentStatus.ACTIVE:
+                _reject(
+                    409,
+                    "INVALID_STATE",
+                    "The uploaded document is no longer active.",
+                )
+            return existing
+
     key = None
     commit_started = False
 
@@ -544,7 +665,8 @@ async def upload_document(
         key, byte_size, digest = await storage.save(upload)
 
         doc = Document(
-            id=uuid4(),
+            id=document_id,
+            upload_fingerprint=upload_fingerprint,
             owner_user_id=patient_id or user.id,
             patient_user_id=patient_id,
             uploaded_by=user.id,

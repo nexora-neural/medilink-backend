@@ -16,6 +16,8 @@ from app.modules.identity.models import User
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.medication import service
 from app.modules.medication.schemas import (
+    AdherenceQuery,
+    AdherenceRead,
     DoseCorrectionInput,
     DoseOccurrenceListQuery,
     DoseOccurrencesRead,
@@ -302,4 +304,22 @@ async def list_dose_responses(
 ):
     return await service.list_responses(
         session, current_user, occurrence_id, page, page_size, request.state.request_id
+    )
+
+
+@router.get(
+    "/patients/{patient_id}/adherence",
+    response_model=AdherenceRead,
+    operation_id="medilink_077",
+)
+async def get_patient_adherence(
+    patient_id: UUID,
+    query: Annotated[AdherenceQuery, Query()],
+    request: Request,
+    session: SessionDep,
+    current_user: UserDep,
+):
+    """Summarize past eligible doses using the current patient-reported response."""
+    return await service.get_adherence(
+        session, current_user, patient_id, query, request.state.request_id
     )
