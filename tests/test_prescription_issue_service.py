@@ -79,12 +79,13 @@ class PrescriptionIssueServiceTests(IsolatedAsyncioTestCase):
         )
         self.audit = self.enterContext(patch.object(service, "append_event", AsyncMock()))
 
-    async def issue(self):
+    async def issue(self, expected_version=None):
         return await service.issue_prescription(
             session=self.session,
             user=self.user,
             request=self.request,
             prescription_id=self.prescription.id,
+            expected_version=expected_version,
         )
 
     async def test_complete_owned_draft_is_issued_and_audited(self):
@@ -123,16 +124,29 @@ class PrescriptionIssueServiceTests(IsolatedAsyncioTestCase):
         self.session.rollback.assert_not_awaited()
 
     async def test_retry_does_not_issue_or_audit_twice(self):
-        await self.issue()
+        await self.issue(expected_version=1)
         issued_at = self.prescription.issued_at
 
-        await self.issue()
+        await self.issue(expected_version=1)
 
         self.assertEqual(self.prescription.version, 2)
         self.assertEqual(self.prescription.issued_at, issued_at)
         self.assertEqual(self.access.await_count, 3)
         self.audit.assert_awaited_once()
         self.session.flush.assert_awaited_once()
+
+    async def test_stale_review_cannot_issue_updated_draft(self):
+        self.prescription.version = 2
+
+        with self.assertRaises(AuthenticationError) as caught:
+            await self.issue(expected_version=1)
+
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(self.prescription.status, "draft")
+        self.assertIsNone(self.prescription.issued_at)
+        self.audit.assert_not_awaited()
+        self.session.commit.assert_not_awaited()
+        self.session.rollback.assert_awaited_once()
 
     async def test_another_doctor_cannot_issue(self):
         self.prescription.prescriber_user_id = uuid4()
