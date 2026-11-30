@@ -1,13 +1,17 @@
 """Business rules and orchestration for professional verification."""
 
+import hashlib
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.audit.service import append_event
+from app.modules.documents import storage
+from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.organizations.models import Organization, OrganizationMembership
@@ -41,6 +45,23 @@ def _error(request: Request, status: int, code: str, message: str) -> Authentica
             "field_errors": {},
             "request_id": getattr(request.state, "request_id", ""),
         },
+    )
+
+
+def _stored_evidence_sha256(storage_key: str, byte_size: int) -> str:
+    path = storage.get_download_path(storage_key, expected_size=byte_size)
+    digest = hashlib.sha256()
+    with path.open("rb") as stored_file:
+        while chunk := stored_file.read(64 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def _evidence_sha256(document: Document) -> str:
+    if document.sha256 is not None:
+        return document.sha256.casefold()
+    return await run_in_threadpool(
+        _stored_evidence_sha256, document.storage_key, document.byte_size
     )
 
 
@@ -249,10 +270,43 @@ async def submit_application(
             if organization is None:
                 raise _error(request, 404, "RESOURCE_NOT_FOUND", "Organization not found.")
 
+        submitted_evidence: list[Document] = []
         for document_id in payload.evidence_document_ids:
             evidence = await repository.get_owned_evidence(db, document_id, user.id)
             if evidence is None:
                 raise _error(request, 404, "RESOURCE_NOT_FOUND", "Verification evidence not found.")
+            submitted_evidence.append(evidence)
+
+        latest_application = existing[0] if existing else None
+        if latest_application is not None and latest_application.status == "more_info_requested":
+            previous_evidence = await repository.get_application_evidence_documents(
+                db, latest_application.id
+            )
+            try:
+                previous_digests = {
+                    await _evidence_sha256(document) for document in previous_evidence
+                }
+                submitted_digests = [
+                    await _evidence_sha256(document) for document in submitted_evidence
+                ]
+            except (OSError, ValueError):
+                raise _error(
+                    request,
+                    503,
+                    "SERVICE_UNAVAILABLE",
+                    "Previously submitted evidence could not be verified. Please try again later.",
+                ) from None
+            has_additional_evidence = any(
+                digest not in previous_digests for digest in submitted_digests
+            )
+            if not has_additional_evidence:
+                raise _error(
+                    request,
+                    409,
+                    "INVALID_STATE",
+                    "Please upload at least one additional evidence document "
+                    "requested by the reviewer before resubmitting.",
+                )
 
         application = VerificationApplication(
             user_id=user.id,
