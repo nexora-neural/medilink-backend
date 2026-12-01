@@ -1,6 +1,7 @@
 """Pydantic request and response schemas for prescriptions and OCR workflow."""
 
-from datetime import date, datetime
+import re
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -12,6 +13,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from app.modules.medication.frequency import daily_dose_count
 
 
 class MedicineInput(BaseModel):
@@ -82,6 +85,14 @@ class PrescriptionItemInput(BaseModel):
     )
     quantity_unit: Literal["tablet", "capsule", "mL"] | None = None
     is_prn: bool
+    suggested_reminder_times: list[time] = Field(
+        default_factory=list,
+        max_length=4,
+        description=(
+            "Optional non-clinical clinician reminder suggestions; "
+            "patient confirmation is still required."
+        ),
+    )
 
     @field_validator(
         "medicine_name_snapshot",
@@ -102,10 +113,42 @@ class PrescriptionItemInput(BaseModel):
             return None
         return value.strip() or None
 
+    @field_validator("suggested_reminder_times", mode="before")
+    @classmethod
+    def parse_suggested_reminder_times(cls, values):
+        if not isinstance(values, list):
+            raise ValueError("Suggested reminder times must be a list.")
+        parsed = []
+        for value in values:
+            if isinstance(value, time):
+                parsed.append(value)
+                continue
+            if not isinstance(value, str) or not re.fullmatch(
+                r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?", value
+            ):
+                raise ValueError("Reminder suggestions must use HH:MM or HH:MM:SS format.")
+            parsed.append(time.fromisoformat(value))
+        return parsed
+
+    @field_validator("suggested_reminder_times")
+    @classmethod
+    def validate_suggested_reminder_times(cls, values: list[time]) -> list[time]:
+        if len(values) != len(set(values)):
+            raise ValueError("Suggested reminder times must not contain duplicates.")
+        return sorted(values)
+
     @model_validator(mode="after")
     def quantity_pair(self):
         if (self.quantity is None) != (self.quantity_unit is None):
             raise ValueError("quantity and quantity_unit must be supplied together.")
+        if self.suggested_reminder_times:
+            expected_count = daily_dose_count(self.frequency, self.is_prn)
+            if expected_count is None:
+                raise ValueError(
+                    "Reminder suggestions require a supported daily non-PRN frequency."
+                )
+            if len(self.suggested_reminder_times) != expected_count:
+                raise ValueError("Reminder suggestion count must match the daily frequency.")
         return self
 
 
@@ -237,6 +280,12 @@ class PrescriptionItemRead(BaseModel):
     quantity: Decimal | None
     quantity_unit: str | None
     is_prn: bool
+    suggested_reminder_times: list[time] = Field(
+        description=(
+            "Optional non-clinical clinician reminder suggestions; "
+            "these do not change prescription directions."
+        ),
+    )
     created_at: datetime
 
 

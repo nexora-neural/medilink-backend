@@ -19,6 +19,9 @@ from app.modules.organizations.router import router as organizations_router
 from app.modules.prescriptions.router import medicine_router
 from app.modules.prescriptions.router import router as prescriptions_router
 from app.modules.prescriptions.share_router import router as share_router
+from app.modules.prescriptions.template_router import (
+    router as prescription_templates_router,
+)
 from app.modules.profiles.availability import router as availability_router
 from app.modules.profiles.doctor_qr.router import router as doctor_qr_router
 from app.modules.profiles.router import router as profiles_router
@@ -38,6 +41,7 @@ for module_router in (
     consultations_router,
     clinical_records_router,
     prescriptions_router,
+    prescription_templates_router,
     medicine_router,
     medication_router,
     dispensing_router,

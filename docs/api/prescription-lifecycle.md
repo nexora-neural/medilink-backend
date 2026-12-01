@@ -25,6 +25,17 @@ predecessor and actor are server-owned and rejected as unknown input fields.
 The version payload is the complete proposed new draft, not an implicit clone;
 no dosing, course dates or consultation context is inferred.
 
+Each prescription item also accepts optional `suggested_reminder_times` for
+clinician-authored, non-clinical reminders. Values are unique `HH:MM` or
+`HH:MM:SS` times; they are allowed only for supported fixed daily non-PRN
+frequencies, with the same count as the prescribed daily frequency. Only a
+doctor-source order may store suggestions. Patient-source drafts and OCR
+evidence cannot self-assert clinician suggestions. Suggestions do not alter the
+prescription dose, frequency, route, duration, dates, or instructions, and they
+do not activate a schedule. The patient must separately confirm reminder times
+through the medication-schedule API. See
+[`ml178-daily-schedule-confirmation.md`](ml178-daily-schedule-confirmation.md).
+
 POST query fields are forbidden. An optional `If-Match` may contain a positive
 integer version, bare or fully quoted; stale versions return 409 STALE_VERSION.
 It is optional to preserve the baseline contract, which does not require that
