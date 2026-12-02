@@ -100,6 +100,25 @@ async def lock_prescription(
     return await session.scalar(statement)
 
 
+async def lock_prescription_for_read(
+    session: AsyncSession,
+    prescription_id: UUID,
+) -> Prescription | None:
+    """Take a shared parent lock while reading one consistent prescription view.
+
+    Prescription writers lock this same row before changing its version or
+    items. The shared lock lets concurrent exports proceed while preventing a
+    writer from changing the projection until the export transaction ends.
+    """
+    statement = (
+        select(Prescription)
+        .where(Prescription.id == prescription_id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
+
+
 async def prescription_has_scheduled_items(
     session: AsyncSession,
     prescription_id,
@@ -151,6 +170,7 @@ async def create_prescription_items(
             quantity=item.quantity,
             quantity_unit=item.quantity_unit,
             is_prn=item.is_prn,
+            suggested_reminder_times=item.suggested_reminder_times,
         )
         for item in items
     ]
@@ -262,6 +282,7 @@ async def cancel_superseded_medication(
     *,
     prescription_id: UUID,
     now: datetime,
+    refresh_clock: bool = False,
 ) -> tuple[int, int]:
     """Stop old schedules and cancel only future, unanswered occurrences.
 
@@ -287,6 +308,11 @@ async def cancel_superseded_medication(
 
     if not schedules:
         return 0, 0
+
+    # Lifecycle writers may have waited for a worker's schedule lock. Evaluate
+    # the future boundary after that wait so elapsed unanswered history remains.
+    if refresh_clock:
+        now = await session.scalar(select(func.clock_timestamp()))
 
     cancelled_schedules = 0
 

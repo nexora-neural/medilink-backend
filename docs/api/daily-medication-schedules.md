@@ -30,6 +30,14 @@ issued_at (including a separately confirmed patient-source prescription). Draft,
 cancelled, completed, discontinued and superseded prescriptions cannot authorize
 new schedules or resume/replacement. Source is never upgraded by scheduling.
 
+Doctor-issued prescription items may carry optional clinician-authored
+`suggested_reminder_times` as non-clinical metadata. The patient confirmation UI
+may prefill from these values but must still require the patient's explicit
+confirmation. The schedule API does not infer, create, or silently apply
+suggestions. Patient-source prescription data cannot claim clinician authorship.
+See [`ml178-daily-schedule-confirmation.md`](ml178-daily-schedule-confirmation.md)
+for the end-to-end workflow.
+
 The bounded daily-frequency vocabulary is case-insensitive with collapsed spaces:
 
 | Count | Supported frequency values |

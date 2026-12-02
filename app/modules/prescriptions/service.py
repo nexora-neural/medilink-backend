@@ -17,6 +17,7 @@ from app.core.idempotency import (
     save_success,
 )
 from app.modules.audit.service import append_event
+from app.modules.clinical_records.repository import current_roles, verified_doctor
 from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
 from app.modules.identity.models import User
@@ -37,6 +38,8 @@ from app.modules.prescriptions.core_models import (
     PrescriptionReviewStatus,
     PrescriptionStatus,
 )
+from app.modules.prescriptions.lifecycle_models import PrescriptionLifecycleEvent
+from app.modules.prescriptions.pdf_export import render_prescription_pdf
 from app.modules.prescriptions.review_models import PrescriptionReview, ReviewOutcome
 from app.modules.prescriptions.schemas import (
     MedicineInput,
@@ -69,6 +72,24 @@ def confirmation_error(
             "field_errors": field_errors or {},
             "request_id": getattr(request.state, "request_id", ""),
         },
+    )
+
+
+def validate_reminder_suggestion_author(
+    request: Request,
+    source: str,
+    payload: PrescriptionInput,
+) -> None:
+    """Only an authorized doctor-source order may carry clinician suggestions."""
+
+    if source == "doctor" or not any(item.suggested_reminder_times for item in payload.items):
+        return
+    raise confirmation_error(
+        request,
+        422,
+        "VALIDATION_ERROR",
+        "Only a prescribing doctor can add reminder time suggestions.",
+        {"items": ["Reminder suggestions are available only on doctor-issued prescriptions."]},
     )
 
 
@@ -138,6 +159,7 @@ async def confirm_patient_draft(
                     for item in detail.items
                 ],
             )
+            validate_reminder_suggestion_author(request, "patient", payload)
         except (ValidationError, ValueError):
             raise confirmation_error(
                 request,
@@ -153,9 +175,13 @@ async def confirm_patient_draft(
             payload=payload,
         )
 
+        from app.modules.prescriptions.lifecycle import patient_replacement
+
+        now = datetime.now(UTC)
+        await patient_replacement(session, prescription, user, request, now)
         previous_version = prescription.version
         prescription.status = PrescriptionStatus.ACTIVE
-        prescription.issued_at = datetime.now(UTC)
+        prescription.issued_at = now
         prescription.updated_at = prescription.issued_at
         prescription.version += 1
         await session.flush()
@@ -214,9 +240,7 @@ async def review_patient_evidence(
     try:
         prescription = await repository.lock_prescription(session, prescription_id)
         if prescription is None:
-            raise confirmation_error(
-                request, 404, "RESOURCE_NOT_FOUND", "Prescription not found."
-            )
+            raise confirmation_error(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
 
         # Conceal whether a prescription exists from actors who cannot see it.
         # A doctor with read access but no active consultation gets 403 below,
@@ -291,6 +315,7 @@ async def review_patient_evidence(
             return result
 
         source = getattr(prescription.source, "value", prescription.source)
+
         prescription_status = getattr(prescription.status, "value", prescription.status)
         if (
             source != "patient"
@@ -580,6 +605,8 @@ async def replace_prescription_draft(
         if authorized_source != source:
             raise forbidden(request)
 
+        validate_reminder_suggestion_author(request, source, payload)
+
         # Recheck permission for a replacement consultation, if supplied.
         if payload.consultation_id != prescription.consultation_id:
             replacement_source = await require_prescription_access(
@@ -671,14 +698,6 @@ async def replace_prescription_draft(
             payload.items,
         )
 
-        # Keep review evidence, but require a fresh review of edited content.
-        reviews_result = await session.scalars(
-            select(PrescriptionReview)
-            .where(PrescriptionReview.prescription_id == prescription.id)
-            .order_by(PrescriptionReview.reviewed_at)
-        )
-        reviews = list(reviews_result.all())
-
         # Retain review rows, but invalidate approval of the previous content.
         prescription.review_status = PrescriptionReviewStatus.NOT_REVIEWED
         prescription.reviewed_by = None
@@ -699,11 +718,7 @@ async def replace_prescription_draft(
             },
         )
 
-        result = PrescriptionDetail(
-            prescription=prescription,
-            items=items,
-            reviews=reviews,
-        )
+        result = await build_prescription_detail(session, prescription)
 
         await session.commit()
         return result
@@ -743,10 +758,20 @@ async def build_prescription_detail(
         ).all()
     )
 
+    lifecycle_events = list(
+        (
+            await session.scalars(
+                select(PrescriptionLifecycleEvent)
+                .where(PrescriptionLifecycleEvent.prescription_id == prescription.id)
+                .order_by(PrescriptionLifecycleEvent.created_at, PrescriptionLifecycleEvent.id)
+            )
+        ).all()
+    )
     return PrescriptionDetail(
         prescription=prescription,
         items=items,
         reviews=reviews,
+        lifecycle_events=lifecycle_events,
     )
 
 
@@ -781,6 +806,97 @@ async def read_prescription(
     )
 
     return await build_prescription_detail(session, prescription)
+
+
+async def export_prescription_pdf(
+    *,
+    session: AsyncSession,
+    user: User,
+    request: Request,
+    prescription_id: UUID,
+) -> bytes:
+    """Authorize and render a consistent current prescription projection."""
+    prescription = await repository.lock_prescription_for_read(session, prescription_id)
+    if prescription is None:
+        raise AuthenticationError(
+            status_code=404,
+            detail={
+                "code": "RESOURCE_NOT_FOUND",
+                "message": "Prescription not found.",
+                "field_errors": {},
+                "request_id": getattr(request.state, "request_id", ""),
+            },
+        )
+
+    # Export is a read. The contract requires a current grant for doctors but
+    # does not make the active-consultation clinical-write guard mandatory.
+    try:
+        await require_prescription_access(
+            session,
+            user=user,
+            request=request,
+            patient_id=prescription.patient_user_id,
+        )
+    except AuthenticationError as exc:
+        if exc.status_code != 403:
+            raise
+        actor_status = await session.scalar(select(User.status).where(User.id == user.id))
+        roles = await current_roles(session, user.id)
+        is_verified_doctor = "doctor" in roles and await verified_doctor(session, user.id)
+        if actor_status == "active" and ("doctor" not in roles or is_verified_doctor):
+            raise AuthenticationError(
+                status_code=404,
+                detail={
+                    "code": "RESOURCE_NOT_FOUND",
+                    "message": "Prescription not found.",
+                    "field_errors": {},
+                    "request_id": getattr(request.state, "request_id", ""),
+                },
+            ) from exc
+        raise
+    items = list(
+        (
+            await session.scalars(
+                select(PrescriptionItem)
+                .where(PrescriptionItem.prescription_id == prescription.id)
+                .order_by(PrescriptionItem.created_at, PrescriptionItem.id)
+            )
+        ).all()
+    )
+    reviews = list(
+        (
+            await session.scalars(
+                select(PrescriptionReview)
+                .where(PrescriptionReview.prescription_id == prescription.id)
+                .order_by(PrescriptionReview.reviewed_at, PrescriptionReview.id)
+            )
+        ).all()
+    )
+    actor_ids = {
+        actor_id
+        for actor_id in (
+            prescription.prescriber_user_id,
+            prescription.reviewed_by,
+            *(review.reviewer_user_id for review in reviews),
+        )
+        if actor_id is not None
+    }
+    names: dict[UUID, str] = {}
+    if actor_ids:
+        rows = await session.execute(
+            select(User.id, User.display_name).where(User.id.in_(actor_ids))
+        )
+        names = {user_id: display_name for user_id, display_name in rows.all()}
+
+    return render_prescription_pdf(
+        prescription,
+        items,
+        reviews,
+        issuer_name=(
+            names.get(prescription.prescriber_user_id) if prescription.prescriber_user_id else None
+        ),
+        reviewer_names=names,
+    )
 
 
 async def list_prescriptions(
@@ -902,6 +1018,8 @@ async def create_draft(
             consultation_id=payload.consultation_id,
             clinical_write=True,
         )
+
+        validate_reminder_suggestion_author(request, source, payload)
 
         await validate_draft_references(
             session,
@@ -1148,6 +1266,7 @@ async def issue_prescription(
             "quantity",
             "quantity_unit",
             "is_prn",
+            "suggested_reminder_times",
         }
 
         try:
@@ -1244,38 +1363,10 @@ async def issue_prescription(
         previous_version = prescription.version
         now = datetime.now(UTC)
 
-        previous_version = prescription.version
-        now = datetime.now(UTC)
-
         if predecessor is not None:
-            predecessor_status = getattr(predecessor.status, "value", predecessor.status)
-            predecessor_version = predecessor.version
+            from app.modules.prescriptions.lifecycle import supersede
 
-            predecessor.status = PrescriptionStatus.SUPERSEDED
-            predecessor.updated_at = now
-            predecessor.version += 1
-
-            await repository.cancel_superseded_medication(
-                session,
-                prescription_id=predecessor.id,
-                now=now,
-            )
-
-            await append_event(
-                session,
-                actor_user_id=user.id,
-                action="prescription.superseded",
-                target_type="prescriptions",
-                target_id=predecessor.id,
-                outcome="success",
-                request_id=request_id,
-                metadata={
-                    "previous_status": predecessor_status,
-                    "status": "superseded",
-                    "previous_version": predecessor_version,
-                    "new_version": predecessor.version,
-                },
-            )
+            await supersede(session, predecessor, prescription, user, request, now)
 
         prescription.status = PrescriptionStatus.ACTIVE
         prescription.issued_at = now
