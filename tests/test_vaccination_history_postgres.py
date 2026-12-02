@@ -254,6 +254,72 @@ class VaccinationHistoryPostgresTests(IsolatedAsyncioTestCase):
                 self.assertEqual(beyond.json()["items"], [])
                 self.assertEqual(beyond.json()["total"], 1)
 
+    async def test_date_filters_use_created_at_with_inclusive_exclusive_bounds(self):
+        start = datetime(2026, 6, 1, tzinfo=UTC)
+        end = start + timedelta(days=1)
+        times = [start - timedelta(seconds=1), start, end - timedelta(seconds=1), end]
+        record_ids = []
+
+        for index, created_at in enumerate(times):
+            response = await self.client.post(
+                self.patient_path,
+                json={
+                    "consultation_id": str(self.consultation_id),
+                    "vaccine_name": f"Boundary vaccine {index}",
+                    "administered_on": "2025-01-10",
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            record_id = UUID(response.json()["id"])
+            record_ids.append(record_id)
+            await self.db.execute(
+                Vaccination.__table__.update()
+                .where(Vaccination.id == record_id)
+                .values(created_at=created_at)
+            )
+            await self.db.commit()
+
+        expected_ids = sorted(record_ids[1:3], reverse=True)
+        for actor in (self.doctor, self.patient):
+            self.actor = actor
+            for offset in (False, True):
+                with self.subTest(actor=actor.firebase_uid, offset=offset):
+                    window = (
+                        {"from": "2026-06-01T05:30:00+05:30", "to": "2026-06-02T05:30:00+05:30"}
+                        if offset
+                        else {"from": start.isoformat(), "to": end.isoformat()}
+                    )
+                    actual_ids = []
+                    for page in (1, 2):
+                        response = await self.client.get(
+                            self.patient_path,
+                            params=window | {"page": page, "page_size": 1},
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        body = response.json()
+                        self.assertEqual(body["total"], 2)
+                        self.assertEqual(len(body["items"]), 1)
+                        item = body["items"][0]
+                        self.assertEqual(item["administered_on"], "2025-01-10")
+                        actual_ids.append(UUID(item["id"]))
+                    self.assertEqual(actual_ids, expected_ids)
+
+    async def test_invalid_vaccination_date_windows_return_422(self):
+        windows = [
+            {"from": "2026-06-01T00:00:00Z"},
+            {"to": "2026-06-02T00:00:00Z"},
+            {"from": "2026-06-01T00:00:00Z", "to": "2026-06-01T00:00:00Z"},
+            {"from": "2026-06-02T00:00:00Z", "to": "2026-06-01T00:00:00Z"},
+            {"from": "2026-06-01T00:00:00", "to": "2026-06-02T00:00:00"},
+            {"from": "2026-06-01", "to": "2026-06-02"},
+        ]
+        for window in windows:
+            with self.subTest(window=window):
+                response = await self.client.get(self.patient_path, params=window)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["code"], "VALIDATION_ERROR")
+
+
     async def test_history_pages_return_newest_version_first(self):
         record_ids = await self.create_vaccination_chain()
 

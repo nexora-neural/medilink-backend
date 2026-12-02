@@ -189,7 +189,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `POST /api/v1/vaccinations/{record_id}/versions` | Create corrected version | Patient: own record for own self-reported record; Verified Doctor: current category grant; clinical writes also require patient-approved consultation for own authored record | VaccinationVersionInput → VaccinationsRead (201) |
 | `GET /api/v1/vaccinations/{record_id}/history` | Read version history | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → VaccinationsReadPage (200) |
 
-- `GET /api/v1/patients/{patient_id}/vaccinations`:  Filters: `from`, `to`.
+- `GET /api/v1/patients/{patient_id}/vaccinations`: Filters `from` and `to` must be supplied together as timezone-aware RFC3339 timestamps, with `from < to`. They filter the current active version's `created_at`: `from` inclusive and `to` exclusive, not `administered_on`. A correction uses its replacement version's creation time; original versions remain linked through history. Equivalent timezone offsets select the same window. Results remain ordered by `administered_on DESC, id DESC`. Missing bounds, equal/reversed windows and timezone-less timestamps return `422 VALIDATION_ERROR`.
 - `POST /api/v1/patients/{patient_id}/vaccinations`: Server assigns source, recorder and organization. Patient clinical types limited to condition/allergy; professional entry requires active consultation and matching category. Vaccination entry is doctor-only baseline.
 - `POST /api/v1/vaccinations/{record_id}/versions`: Reason required; preserve original and link supersedes_id. Doctor cannot correct another author. Record/source cannot be promoted by correction.
 

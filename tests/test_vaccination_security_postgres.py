@@ -5,14 +5,15 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID
 
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
 from app.database.session import get_session
 from app.modules.audit.models import ApiIdempotencyRecord, AuditEvent
 from app.modules.consent.models import AccessGrant
 from app.modules.consultations.models import Consultation
 from app.modules.vaccinations import repository, service
 from app.modules.vaccinations.models import Vaccination
-from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker
 from tests import test_vaccination_history_postgres as fixtures
 
 

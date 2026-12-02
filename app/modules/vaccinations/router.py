@@ -265,6 +265,13 @@ async def active_actor(db: AsyncSession, uid: str, request: Request):
     "/patients/{patient_id}/vaccinations",
     response_model=VaccinationsReadPage,
     operation_id="medilink_033",
+    description=(
+        "List active vaccination versions. Supply from and to together as timezone-aware "
+        "RFC3339 timestamps. They filter the current version's created_at "
+        "(from inclusive, to exclusive), not administered_on. Corrections use the "
+        "replacement version's created_at. Results remain ordered by administered_on "
+        "DESC, id DESC."
+    ),
 )
 async def get_patient_vaccinations(
     patient_id: UUID,

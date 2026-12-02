@@ -4248,7 +4248,7 @@
           "Vaccinations"
         ],
         "summary": "List vaccinations",
-        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation. ",
+        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation. List active vaccination versions. Supply from and to together as timezone-aware RFC3339 timestamps. They filter the current version's created_at (from inclusive, to exclusive), not administered_on. Corrections use the replacement version's created_at. Results remain ordered by administered_on DESC, id DESC.",
         "security": [
           {
             "FirebaseBearer": []
