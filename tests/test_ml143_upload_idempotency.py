@@ -15,7 +15,7 @@ from app.modules.documents.errors import DocumentError
 
 
 class CorrectionUploadRetryTests(unittest.IsolatedAsyncioTestCase):
-    async def exercise_retry(self, lab: bool) -> None:
+    async def exercise_retry(self, lab: bool, key_value=None) -> None:
         patient = uuid4()
         actor = SimpleNamespace(
             id=uuid4() if lab else patient,
@@ -59,7 +59,7 @@ class CorrectionUploadRetryTests(unittest.IsolatedAsyncioTestCase):
         async def save(_upload):
             return ("a" * 32, 3, "b" * 64)
 
-        key = uuid4()
+        key = key_value if key_value is not None else uuid4()
 
         async def upload(content=b"pdf"):
             file = UploadFile(
@@ -140,3 +140,14 @@ class CorrectionUploadRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lab_lost_upload_response_retry(self):
         await self.exercise_retry(lab=True)
+
+    async def test_patient_uuid_header_string_preserves_report_replay(self):
+        await self.exercise_retry(lab=False, key_value=str(uuid4()))
+
+    async def test_laboratory_uuid_header_string_preserves_report_replay(self):
+        await self.exercise_retry(lab=True, key_value=str(uuid4()))
+
+    async def test_non_uuid_key_is_rejected_for_reports(self):
+        with self.assertRaises(DocumentError) as error:
+            await self.exercise_retry(lab=False, key_value="prescription-retry-key")
+        self.assertEqual(error.exception.status_code, 422)

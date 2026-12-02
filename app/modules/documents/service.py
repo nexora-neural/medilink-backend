@@ -13,12 +13,20 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.idempotency import (
+    IdempotencyConflict,
+    IdempotencyScope,
+    lock_and_replay,
+    request_digest,
+    save_success,
+)
 from app.modules.audit.service import append_event
 from app.modules.consent.models import AccessGrant, GrantCategory
 from app.modules.documents import repository, storage
 from app.modules.documents.enum import DocumentStatus, RecordSource
 from app.modules.documents.errors import DocumentError
 from app.modules.documents.models import Document
+from app.modules.documents.schemas import DocumentRead
 from app.modules.identity.authorization import (
     require_doctor_grant,
     require_verified_membership,
@@ -364,8 +372,8 @@ async def upload_document(
     supersedes_id: UUID | None = None,
     correction_reason: str | None = None,
     stage_for_report: bool = False,
-    idempotency_key: UUID | None = None,
-) -> Document:
+    idempotency_key: str | UUID | None = None,
+) -> Document | dict:
 
     if stage_for_report and (
         patient_id is None
@@ -583,10 +591,50 @@ async def upload_document(
                 "A replacement already exists.",
             )
 
+    replay_scope = None
+    replay_digest = None
+    if idempotency_key is not None:
+        idempotency_key = str(idempotency_key)
+    if idempotency_key is not None and document_type != "report":
+        # ML-164 only: authorize using the existing checks above, and never alter
+        # laboratory/verification/correction upload semantics.
+        if (patient_id != user.id or document_type != "prescription"
+                or upload_request_id is not None or verification_application_id is not None
+                or supersedes_id is not None or correction_reason is not None or stage_for_report):
+            _reject(422, "VALIDATION_ERROR",
+                    "Upload retries require own original prescription evidence.")
+        if not 8 <= len(idempotency_key) <= 128:
+            _reject(422, "VALIDATION_ERROR", "Invalid upload retry key.")
+        content = hashlib.sha256()
+        try:
+            while chunk := await upload.read(1024 * 1024):
+                content.update(chunk)
+        finally:
+            await upload.seek(0)
+        replay_digest = request_digest({
+            "document_type": document_type, "media_type": media_type,
+            "filename": Path(upload.filename or "document").name[:255],
+        }, files={"file": content.hexdigest()})
+        replay_scope = IdempotencyScope(
+            "user", user.id, "uploadPatientPrescriptionEvidence", str(patient_id), idempotency_key
+        )
+        try:
+            previous_response = await lock_and_replay(
+                db, replay_scope, replay_digest, _fetch_upload_replay
+            )
+        except IdempotencyConflict:
+            _reject(409, "IDEMPOTENCY_CONFLICT",
+                    "Upload retry key was used for different evidence.")
+        if previous_response is not None:
+            return previous_response["response_body"]
     document_id = uuid4()
     upload_fingerprint = None
 
-    if idempotency_key is not None:
+    if idempotency_key is not None and document_type == "report":
+        try:
+            report_retry_key = UUID(str(idempotency_key))
+        except ValueError:
+            _reject(422, "VALIDATION_ERROR", "Report upload retry keys must be UUIDs.")
         patient_replacement_upload = (
             patient_id == user.id
             and supersedes_id is None
@@ -618,7 +666,7 @@ async def upload_document(
 
         document_id = uuid5(
             user.id,
-            f"report-correction-upload:{idempotency_key}",
+            f"report-correction-upload:{report_retry_key}",
         )
         lock_id = int.from_bytes(
             hashlib.sha256(document_id.bytes).digest()[:8],
@@ -724,6 +772,9 @@ async def upload_document(
 
         await db.flush()
         await db.refresh(doc)
+        if replay_scope is not None:
+            await save_success(db, replay_scope, replay_digest, 201,
+                               DocumentRead.model_validate(doc).model_dump(mode="json"))
         # A failed commit can have succeeded on the server before the connection
         # was lost. Never delete its file until the database state is known.
         commit_started = True
@@ -749,6 +800,10 @@ async def upload_document(
             logger.warning("Document upload commit outcome unknown; reconciliation required")
 
         raise
+
+
+async def _fetch_upload_replay(db, statement, **params):
+    return (await db.execute(text(statement), params)).mappings().first()
 
 
 async def _doctor_can_read(
