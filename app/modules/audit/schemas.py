@@ -14,6 +14,7 @@ SAFE_METADATA_KEYS = frozenset(
         "consultation_id",
         "created",
         "database_included",
+        "dose_occurrence_id",
         "evidence_count",
         "files_included",
         "has_query",
