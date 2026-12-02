@@ -124,6 +124,37 @@ class SharePostgresTests(ml154_fixtures.LifecycleFixture):
             (await self.client.get(self.share_path + "/prescription")).status_code, 403
         )
 
+    async def test_pharmacist_claim_history_is_private_and_tracks_server_status(self):
+        path = "/api/v1/me/prescription-share-claims?page=1&page_size=1"
+        await self.create_share()
+        self.assertEqual((await self.client.get(path)).status_code, 403)
+        self.assertEqual((await self.claim_share()).status_code, 200)
+        result = await self.client.get(path)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["total"], 1)
+        entry = result.json()["items"][0]
+        self.assertEqual(entry["share"]["status"], "claimed")
+        self.assertIsNone(entry["access_expires_at"])
+        self.assertNotIn("claim_token", result.text)
+        self.actor = self.patient
+        self.assertEqual((await self.client.post(self.share_path + "/confirm")).status_code, 200)
+        self.actor = self.pharmacist
+        result = await self.client.get(path)
+        self.assertEqual(result.json()["items"][0]["share"]["status"], "confirmed")
+        self.actor = self.patient
+        self.assertEqual(
+            (
+                await self.client.post(self.share_path + "/revoke", json={"reason": "Test"})
+            ).status_code,
+            201,
+        )
+        self.actor = self.pharmacist
+        result = await self.client.get(path)
+        self.assertEqual(result.json()["items"][0]["share"]["status"], "revoked")
+        self.org.status = "suspended"
+        await self.db.commit()
+        self.assertEqual((await self.client.get(path)).json()["total"], 0)
+
     async def test_single_claim_and_ownership(self):
         await self.create_share()
         self.assertEqual((await self.claim_share()).status_code, 200)
