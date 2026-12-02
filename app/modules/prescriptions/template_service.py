@@ -65,7 +65,11 @@ async def build_read(session, template):
         updated_at=template.updated_at,
         items=[
             PrescriptionItemInput(
-                **{field: getattr(item, field) for field in PrescriptionItemInput.model_fields}
+                **{
+                    field: getattr(item, field)
+                    for field in PrescriptionItemInput.model_fields
+                    if field != "suggested_reminder_times"
+                }
             )
             for item in items
         ],

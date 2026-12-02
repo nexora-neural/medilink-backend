@@ -114,7 +114,7 @@ async def add_items(
             PrescriptionTemplateItemModel(
                 template_id=template_id,
                 position=position,
-                **item.model_dump(),
+                **item.model_dump(exclude={"suggested_reminder_times"}),
             )
             for position, item in enumerate(items, start=1)
         ]
