@@ -180,6 +180,10 @@ class PrescriptionInput(BaseModel):
         return self
 
 
+class PrescriptionCreateInput(PrescriptionInput):
+    evidence_prescription_id: UUID | None = None
+
+
 class PrescriptionIssueItemInput(PrescriptionItemInput):
     """Complete medication fields required before doctor issuance."""
 
@@ -257,6 +261,7 @@ class PrescriptionRecordRead(BaseModel):
     starts_on: date | None
     ends_on: date | None
     previous_prescription_id: UUID | None
+    evidence_prescription_id: UUID | None = None
     original_document_id: UUID | None
     created_by: UUID
     created_at: datetime

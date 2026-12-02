@@ -149,6 +149,9 @@ class Prescription(Base):
     previous_prescription_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("prescriptions.id", ondelete="RESTRICT")
     )
+    evidence_prescription_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("prescriptions.id", ondelete="RESTRICT")
+    )
     original_document_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("documents.id", ondelete="RESTRICT")
     )

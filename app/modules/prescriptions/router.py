@@ -22,6 +22,7 @@ from app.modules.prescriptions.schemas import (
     MedicineInput,
     MedicinesRead,
     MedicinesReadPage,
+    PrescriptionCreateInput,
     PrescriptionDetail,
     PrescriptionDetailPage,
     PrescriptionDraftDiscardRead,
@@ -368,7 +369,7 @@ async def export_prescription_pdf(
 )
 async def create_patient_prescription(
     patient_id: UUID,
-    payload: PrescriptionInput,
+    payload: PrescriptionCreateInput,
     request: Request,
     session: SessionDep,
     current_user: UserDep,
@@ -379,6 +380,7 @@ async def create_patient_prescription(
         request=request,
         patient_id=patient_id,
         payload=payload,
+        evidence_prescription_id=payload.evidence_prescription_id,
     )
 
 

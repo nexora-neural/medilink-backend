@@ -115,9 +115,7 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
     async def post_review(self, url=None, *, idempotency_key=None, **kwargs):
         self.review_key_sequence += 1
         headers = dict(kwargs.pop("headers", {}))
-        headers["Idempotency-Key"] = idempotency_key or (
-            f"ml153-pg-{self.review_key_sequence:08d}"
-        )
+        headers["Idempotency-Key"] = idempotency_key or (f"ml153-pg-{self.review_key_sequence:08d}")
         return await self.client.post(url or self.path, headers=headers, **kwargs)
 
     async def create_user(self, role_code):
@@ -228,6 +226,42 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual(events[0].actor_user_id, self.doctor_id)
         self.assertEqual(events[0].metadata_["status"], "approved")
         self.assertNotIn("Synthetic clinical note", str(events[0].metadata_))
+
+    async def test_reviewed_evidence_links_to_a_separate_doctor_draft(self):
+        path = f"/api/v1/patients/{self.patient_id}/prescriptions"
+        payload = {
+            "consultation_id": str(self.consultation.id),
+            "evidence_prescription_id": str(self.prescription_id),
+            "items": [
+                {
+                    "medicine_name_snapshot": "Synthetic medicine",
+                    "dose_text": "1 tablet",
+                    "frequency": "Daily",
+                    "is_prn": False,
+                }
+            ],
+        }
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 422)
+        result = await self.post_review(json={"outcome": "reviewed"})
+        self.assertEqual(result.status_code, 201, result.text)
+        result = await self.client.post(path, json=payload)
+        self.assertEqual(result.status_code, 201, result.text)
+        order = result.json()["prescription"]
+        self.assertNotEqual(order["id"], str(self.prescription_id))
+        self.assertEqual(order["source"], "doctor")
+        self.assertEqual(order["status"], "draft")
+        detail = await self.client.get(f"/api/v1/prescriptions/{order['id']}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(
+            detail.json()["prescription"]["evidence_prescription_id"], str(self.prescription_id)
+        )
+        self.assertEqual(self.prescription.source, "patient")
+        self.assertIsNone(self.prescription.prescriber_user_id)
+
+        self.actor = self.patient
+        payload["consultation_id"] = None
+        result = await self.client.post(path, json=payload)
+        self.assertEqual(result.status_code, 403, result.text)
 
     async def test_later_review_appends_history_and_supersedes_projection_only(self):
         first = await self.post_review(self.path, json={"outcome": "approved"})

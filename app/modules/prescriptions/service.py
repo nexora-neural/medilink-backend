@@ -1008,8 +1008,22 @@ async def create_draft(
     request: Request,
     patient_id: UUID,
     payload: PrescriptionInput,
+    evidence_prescription_id: UUID | None = None,
 ) -> PrescriptionDetail:
     try:
+        evidence = None
+        if evidence_prescription_id is not None:
+            evidence = await session.scalar(
+                select(Prescription)
+                .where(
+                    Prescription.id == evidence_prescription_id,
+                    Prescription.patient_user_id == patient_id,
+                    Prescription.source == "patient",
+                    Prescription.status == "active",
+                    Prescription.reviewed_at.is_not(None),
+                )
+                .with_for_update(read=True)
+            )
         source = await require_prescription_access(
             session,
             user=user,
@@ -1018,6 +1032,16 @@ async def create_draft(
             consultation_id=payload.consultation_id,
             clinical_write=True,
         )
+
+        if evidence_prescription_id is not None:
+            if source != "doctor":
+                raise confirmation_error(
+                    request, 403, "ACCESS_DENIED", "Doctor access is required."
+                )
+            if evidence is None:
+                raise confirmation_error(
+                    request, 422, "VALIDATION_ERROR", "Select reviewed patient evidence."
+                )
 
         validate_reminder_suggestion_author(request, source, payload)
 
@@ -1035,6 +1059,7 @@ async def create_draft(
             source=source,
             payload=payload,
         )
+        prescription.evidence_prescription_id = evidence_prescription_id
 
         await append_event(
             session,
