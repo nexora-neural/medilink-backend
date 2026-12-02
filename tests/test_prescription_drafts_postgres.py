@@ -2,7 +2,7 @@
 
 import os
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
@@ -188,9 +188,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             request.state.request_id = str(uuid4())
             return await call_next(request)
 
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield client
 
     async def create_doctor_draft_for_authorization(self):
@@ -199,9 +197,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             user=self.doctor,
             request=self.request,
             patient_id=self.patient_id,
-            payload=self.payload().model_copy(
-                update={"consultation_id": self.consultation.id}
-            ),
+            payload=self.payload().model_copy(update={"consultation_id": self.consultation.id}),
         )
 
     async def create_authorization_actor(self, role_code):
@@ -885,6 +881,16 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
                 "consultation_id": self.consultation.id,
                 "starts_on": date(2026, 11, 25),
                 "ends_on": date(2026, 11, 27),
+                "items": [
+                    self.payload()
+                    .items[0]
+                    .model_copy(
+                        update={
+                            "frequency": "once daily",
+                            "suggested_reminder_times": [time(8)],
+                        }
+                    )
+                ],
             }
         )
         created = await service.create_draft(
@@ -939,6 +945,11 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             refreshed = await client.get(f"/api/v1/prescriptions/{draft_id}")
             self.assertEqual(refreshed.status_code, 200, refreshed.text)
             self.assertEqual(refreshed.json()["prescription"], issued)
+            issued_item = refreshed.json()["items"][0]
+            self.assertEqual(issued_item["suggested_reminder_times"], ["08:00:00"])
+            self.assertEqual(issued_item["dose_text"], "Synthetic dose")
+            self.assertEqual(issued_item["frequency"], "once daily")
+            self.assertEqual(issued_item["instructions"], "Interface testing only.")
 
             # Retrying must return the same issued state.
             response = await client.post(issue_url, params=reviewed)

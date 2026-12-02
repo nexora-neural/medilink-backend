@@ -65,7 +65,7 @@ The migration and runtime checks are implementation work: create reviewed Alembi
 {"code":"ACCESS_DENIED","message":"You do not have access to this record.","field_errors":{},"request_id":"req-demo-001"}
 ```
 
-401 AUTHENTICATION_REQUIRED/INVALID_TOKEN; 403 ACCESS_DENIED/ACCOUNT_INACTIVE/VERIFICATION_REQUIRED/CONSENT_EXPIRED; 404 RESOURCE_NOT_FOUND; 409 INVALID_STATE/QUANTITY_EXCEEDED/ALREADY_CLAIMED/DUPLICATE_REPORT/DUPLICATE_CORRECTION_REQUEST/IDEMPOTENCY_CONFLICT/STALE_VERSION; 413 FILE_TOO_LARGE; 415 UNSUPPORTED_FILE_TYPE; 422 VALIDATION_ERROR; 429 RATE_LIMITED (Retry-After seconds); 500 INTERNAL_ERROR; 503 SERVICE_UNAVAILABLE when request rate limiting cannot be checked. Business-specific code identifies the cause; messages contain no stack traces, clinical payloads or credentials. Field errors map a dotted field path to a list of messages. Implement exception translation so FastAPI validation errors use this shape.
+401 AUTHENTICATION_REQUIRED/INVALID_TOKEN; 403 ACCESS_DENIED/ACCOUNT_INACTIVE/VERIFICATION_REQUIRED/CONSENT_EXPIRED; 404 RESOURCE_NOT_FOUND; 409 INVALID_STATE/QUANTITY_EXCEEDED/ALREADY_CLAIMED/DUPLICATE_REPORT/DUPLICATE_CORRECTION_REQUEST/IDEMPOTENCY_CONFLICT/STALE_VERSION; 413 FILE_TOO_LARGE; 415 UNSUPPORTED_FILE_TYPE; 422 VALIDATION_ERROR; 429 RATE_LIMITED (Retry-After seconds); 500 INTERNAL_ERROR; 503 SERVICE_UNAVAILABLE when required infrastructure, including rate limiting or evidence verification, is unavailable. Business-specific code identifies the cause; messages contain no stack traces, clinical payloads or credentials. Field errors map a dotted field path to a list of messages. Implement exception translation so FastAPI validation errors use this shape.
 
 ## 6. Endpoint catalogue
 
@@ -113,7 +113,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `POST /api/v1/admin/verification-applications/{application_id}/decision` | Record verification decision | Admin or Super Admin: delegated administrative permissions | VerificationDecision → VerificationApplicationsRead (201) |
 | `GET /api/v1/admin/verification-applications/{application_id}/decisions` | Read append-only decision history | Admin or Super Admin: delegated administrative permissions | No body → VerificationDecisionsReadPage (200) |
 
-- `POST /api/v1/verification-applications`: Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation.
+- `POST /api/v1/verification-applications`: Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation. After the latest application is marked `more_info_requested`, a resubmission must include at least one evidence file whose content is not already attached to that application; compare SHA-256 content digests rather than filenames or sizes. For legacy attached files without a stored digest, calculate the digest from the protected stored file. If that file cannot be read for verification, return `503 SERVICE_UNAVAILABLE` without changing application state. Re-uploading only existing content returns `409 INVALID_STATE` and leaves the application in `more_info_requested`; a successful resubmission creates a pending application and retains the prior application's review history.
 - `GET /api/v1/admin/verification-applications`:  Filters: `status`, `role`.
 - `GET /api/v1/admin/verification-applications/{application_id}`: Response includes evidence_document_ids after schema migration; files use authorized content route.
 - Admin queue and detail responses may include nullable `applicant_display_name` and `organization_name`; decision history may include nullable `reviewer_display_name`. These fields are display aids, while identifiers remain authoritative.
@@ -223,7 +223,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `POST /api/v1/prescriptions/{prescription_id}/discontinue` | Discontinue prescription | Owner Doctor with current consultation permission; Patient only for own patient-source personal record | ReasonInput → PrescriptionDetail (201) |
 | `POST /api/v1/prescriptions/{prescription_id}/complete` | Complete prescription | Owner Doctor with current consultation permission; Patient only for own patient-source personal record | ReasonInput → PrescriptionDetail (201) |
 | `GET /api/v1/prescriptions/{prescription_id}/history` | Read linked prescription versions | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → PrescriptionDetailPage (200) |
-| `GET /api/v1/prescriptions/{prescription_id}/pdf` | Export prescription as PDF | Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation | No body → pdf (200) |
+| `GET /api/v1/prescriptions/{prescription_id}/pdf` | Export prescription as PDF | Patient: own record or Verified Doctor: current prescriptions category grant; this read does not require an active consultation | No body → `application/pdf` (200), attachment filename `prescription-{prescription_id}.pdf` |
 
 - `GET /api/v1/patients/{patient_id}/prescriptions`:  Filters: `status`, `source`.
 - `POST /api/v1/patients/{patient_id}/prescriptions`: Patient source is patient and prescriber_user_id null. Doctor source/issuer from authenticated context; consultation required. No client source/issuer/status fields accepted.
@@ -239,7 +239,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 - `POST /api/v1/prescriptions/{prescription_id}/cancel`: Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.
 - `POST /api/v1/prescriptions/{prescription_id}/discontinue`: Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.
 - `POST /api/v1/prescriptions/{prescription_id}/complete`: Explicit status transition; source-specific ownership checked. Cancel future occurrences and invalidate pharmacy access for cancelled/discontinued prescriptions. No rewriting past logs.
-- `GET /api/v1/prescriptions/{prescription_id}/pdf`: Generate on demand from the authorized prescription projection; recheck current ownership/grant/consent. Include source, issuer/review status and lifecycle. Do not persist a duplicate PDF or bypass parent-record authorization.
+- `GET /api/v1/prescriptions/{prescription_id}/pdf`: Generate on demand from the current authorized prescription projection; recheck patient ownership or the verified doctor's current, unexpired, non-revoked prescriptions category grant. This read does not require a consultation; consultation authorization remains required for clinical writes. Return a private, non-cacheable `application/pdf` attachment with the prescription ID in its filename. Missing and non-visible prescriptions return the same 404; inactive accounts and unverified doctors return 403. Include source, issuer/review status, lifecycle/version, review history, and all prescription item fields. Patient-added records must be labelled as patient-supplied and not doctor-issued. Do not persist a duplicate PDF, mutate prescription history/version, or bypass parent-record authorization. Unknown query parameters return 422. Standard request auditing records the route, actor, outcome, and status without storing PDF content. See [the PDF export guide](../api/prescription-pdf-export.md) for a synthetic example and current text-rendering limits.
 
 ### Prescribing shortcuts
 
@@ -2367,3 +2367,40 @@ is returned and no original clinical content is changed. Nonowners, including
 the patient owning a doctor's reissue evidence, cannot discard that doctor's
 draft. Optional If-Match and same-reason retry rules follow lifecycle writes.
 See [permissions, migration and tests](../api/prescription-lifecycle.md#pr82--discard-abandoned-linked-drafts).
+
+
+## ML-143 correction upload retry contract
+
+- `POST /api/v1/patients/{patient_id}/documents` accepts an optional UUID
+  `Idempotency-Key` header. It is supported for owner-patient report replacement
+  uploads (`document_type=report`, no `supersedes_id`, `stage_for_report=false`),
+  and staged original-laboratory corrections (`stage_for_report=true`,
+  `supersedes_id` is the original document ID). Omit `upload_request_id`,
+  `verification_application_id` and `correction_reason` when using this contract.
+- Keys are scoped to the authenticated actor and correction document upload
+  operation. Current permissions and source-document state are checked before
+  replay; a key does not bypass verification, membership, ownership or expiry
+  checks for unrelated uploads.
+- Same key and fingerprint return the same active document with HTTP 201,
+  without writing another private file or `document.upload` audit event.
+  Fingerprints include file bytes, normalized filename, patient ID, document
+  type, media type, original document ID and staging mode.
+- Different content/context or an inactive saved document returns 409
+  `INVALID_STATE`. A malformed UUID or unsupported key context returns 422.
+  Requests without a key retain the existing upload behavior.
+- PostgreSQL transaction locks serialize concurrent same-key uploads. A lost
+  response can be retried with the same file/key. The frontend retains the
+  attempt, key and any staged document ID across network failures, HTTP 408
+  and HTTP 429. Respect rate limits before retrying.
+- Apply migration `57c8a3d81f37` before deploying this backend. It adds nullable
+  `documents.upload_fingerprint` (CHAR(64)); no document response fields change.
+  Deploy the backend and migration before the frontend retry update.
+- Regression checks: `tests/test_ml143_upload_idempotency.py` covers sequential
+  replay/conflict. `tests/test_ml143_upload_postgres.py` uses independent real
+  PostgreSQL sessions and actual temporary private files for patient/lab
+  concurrency, replay after a lost response, original-lab correction after
+  expiry, and denial of unrelated uploads with an expired request.
+- To run the PostgreSQL tests, set `ML143_TEST_DATABASE_URL` to a
+  `postgresql+asyncpg` test URL whose user can create schemas, then run
+  `python -m pytest tests/test_ml143_upload_postgres.py -q`. Tests create and
+  remove a random `ml143_test_*` schema. They do not edit existing app rows.

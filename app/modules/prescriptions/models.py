@@ -139,6 +139,8 @@ class PrescriptionSharesModel(Base):
         nullable=True,
     )
 
+    revocation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

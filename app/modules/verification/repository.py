@@ -131,6 +131,21 @@ async def get_application_documents(db: AsyncSession, application_id: UUID) -> l
     return list(result.all())
 
 
+async def get_application_evidence_documents(
+    db: AsyncSession, application_id: UUID
+) -> list[Document]:
+    """Return evidence documents attached to an application."""
+    result = await db.scalars(
+        select(Document)
+        .join(
+            VerificationApplicationDocument,
+            VerificationApplicationDocument.document_id == Document.id,
+        )
+        .where(VerificationApplicationDocument.application_id == application_id)
+    )
+    return list(result.all())
+
+
 async def get_owned_evidence(db: AsyncSession, document_id: UUID, user_id: UUID) -> Document | None:
     return await db.scalar(
         select(Document)
