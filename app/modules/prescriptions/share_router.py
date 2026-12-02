@@ -30,7 +30,9 @@ from app.modules.prescriptions.share_schemas import (
 
 async def validate_request(request: Request):
     allowed = (
-        {"page", "page_size"} if request.url.path.endswith("/me/prescription-shares") else set()
+        {"page", "page_size"}
+        if request.url.path.endswith(("/me/prescription-shares", "/me/prescription-share-claims"))
+        else set()
     )
     if set(request.query_params) - allowed:
         raise confirmation_error(request, 422, "VALIDATION_ERROR", "Unknown query parameter.")
@@ -100,6 +102,23 @@ async def listing(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await sharing.listing(db, actor, request, page, page_size)
+
+
+@router.get(
+    "/me/prescription-share-claims",
+    responses=ERROR_RESPONSES,
+    response_model=ShareDetailPage,
+)
+async def claim_listing(
+    request: Request,
+    response: Response,
+    db: DB,
+    actor: Actor,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await sharing.listing(db, actor, request, page, page_size, pharmacist=True)
 
 
 @router.get(
