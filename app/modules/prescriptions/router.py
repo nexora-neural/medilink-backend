@@ -295,6 +295,68 @@ async def get_prescription(
     )
 
 
+@router.get(
+    "/prescriptions/{prescription_id}/pdf",
+    operation_id="medilink_058",
+    response_class=Response,
+    status_code=status.HTTP_200_OK,
+    summary="Export prescription as PDF",
+    description=(
+        "Patient: own record or Verified Doctor: current prescriptions-category grant. "
+        "This is a read operation and does not require an active consultation. "
+        "Generates the current authorized projection on demand without storing a duplicate PDF. "
+        "Characters outside WinAnsi appear as explicit Unicode code points until a Unicode font "
+        "is provided."
+    ),
+    dependencies=[Depends(require_authenticated_rate_limit)],
+    responses={
+        200: {
+            "description": "Authorized on-demand prescription PDF.",
+            "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
+            "headers": {
+                "Content-Disposition": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Content-Type-Options": {"schema": {"type": "string"}},
+            },
+        },
+        **{
+            code: {"model": ClinicalWriteErrorResponse, "description": description}
+            for code, description in {
+                401: "Missing or invalid identity",
+                403: "Permission denied or inactive verification/account/organization",
+                404: "Resource absent or not visible",
+                422: "Invalid prescription ID",
+                429: "Authenticated request quota exceeded",
+                500: "Unexpected failure with safe request_id",
+                503: "Request quota store unavailable",
+            }.items()
+        },
+    },
+)
+async def export_prescription_pdf(
+    prescription_id: UUID,
+    request: Request,
+    session: SessionDep,
+    current_user: UserDep,
+) -> Response:
+    _reject_unknown_query(request, set())
+    pdf_content = await service.export_prescription_pdf(
+        session=session,
+        user=current_user,
+        request=request,
+        prescription_id=prescription_id,
+    )
+    return Response(
+        content=pdf_content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="prescription-{prescription_id}.pdf"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.post(
     "/patients/{patient_id}/prescriptions",
     response_model=PrescriptionDetail,

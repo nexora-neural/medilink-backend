@@ -161,6 +161,7 @@ async def create_version(
         source = await authorize(
             session, user, request, rx, write=True, consultation_id=payload.consultation_id
         )
+        service.validate_reminder_suggestion_author(request, source, payload)
         # A patient can only version their personal record. Doctors can change
         # their own orders, or explicitly reissue patient evidence separately.
         if source == "patient":

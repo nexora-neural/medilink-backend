@@ -1,0 +1,62 @@
+name: ML-156 prescription sharing
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'alembic/**'
+      - 'tests/**'
+      - 'requirements*.lock'
+      - '.github/workflows/ml156-prescription-sharing.yml'
+permissions:
+  contents: read
+jobs:
+  sharing-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      ML156_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ml156_test
+      ML154_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ml156_lifecycle
+      ML154_CONCURRENCY_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ml156_concurrency
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-dev.lock
+      - name: Create isolated databases
+        run: |
+          python - <<'PY'
+          import asyncio, asyncpg
+          async def main():
+              connection = await asyncpg.connect(host='127.0.0.1', user='postgres', password='postgres', database='postgres')
+              for name in ('ml156_test', 'ml156_lifecycle', 'ml156_concurrency'):
+                  await connection.execute('CREATE DATABASE ' + name)
+              await connection.close()
+          asyncio.run(main())
+          PY
+      - name: Migrate all three databases
+        run: |
+          for database in ml156_test ml156_lifecycle ml156_concurrency; do
+            DB_NAME="$database" python -m alembic upgrade head
+          done
+      - name: Sharing contract, PostgreSQL and lifecycle concurrency tests
+        run: >-
+          python -m unittest
+          tests.test_ml156_review_contract tests.test_ml156_shares
+          tests.test_ml154_lifecycle_contract tests.test_ml154_lifecycle_postgres
+          tests.test_ml154_lifecycle_concurrency tests.test_ml154_discard -v

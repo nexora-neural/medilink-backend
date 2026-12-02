@@ -141,16 +141,6 @@
               }
             }
           },
-          "409": {
-            "description": "State conflict, stale version, duplicate or idempotency mismatch",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "422": {
             "description": "Field/business validation failed",
             "content": {
@@ -1595,7 +1585,7 @@
           "Verification"
         ],
         "summary": "Submit verification application",
-        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation.",
+        "description": "Allowed actor: Own professional account. Evidence IDs must be caller-owned private verification documents. Evidence can be uploaded before application creation. After the latest application is marked more_info_requested, resubmission requires at least one evidence file with content not already attached to that application, compared by SHA-256 digest rather than filename or size. For legacy attached files without a stored digest, the server computes it from the protected stored file. If that file cannot be read for verification, the API returns 503 SERVICE_UNAVAILABLE without changing application state. Otherwise, re-uploading only existing content returns 409 INVALID_STATE and leaves the application in more_info_requested. A successful resubmission creates a pending application and retains the prior review history.",
         "security": [
           {
             "FirebaseBearer": []
@@ -1684,6 +1674,16 @@
           },
           "500": {
             "description": "Unexpected failure with safe request_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Required infrastructure or stored evidence verification unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -6258,7 +6258,7 @@
           "Prescriptions"
         ],
         "summary": "Confirm patient-added draft",
-        "description": "Allowed actor: Patient: own record. Sets active/issued_at for personal use; source remains patient, not clinically verified. Requires item review. Explicit bodyless patient action after review of 1\u2013100 saved items. No query fields. State-idempotent retry returns the current active patient-source record without another transition or audit event. Terminal states return 409. Confirmation does not authorize clinical issue or dispensing.",
+        "description": "Allowed actor: Patient: own record. Sets active/issued_at for personal use; source remains patient, not clinically verified. Requires item review. Explicit bodyless patient action after review of 1–100 saved items. No query fields. State-idempotent retry returns the current active patient-source record without another transition or audit event. Terminal states return 409. Confirmation does not authorize clinical issue or dispensing.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7704,7 +7704,7 @@
           "Prescriptions"
         ],
         "summary": "Export prescription as PDF",
-        "description": "Allowed actor: Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation. Generate on demand from the authorized prescription projection; recheck current ownership/grant/consent. Include source, issuer/review status and lifecycle. Do not persist a duplicate PDF or bypass parent-record authorization.",
+        "description": "Allowed actor: Patient: own record or Verified Doctor: current, unexpired, non-revoked prescriptions category grant. This read operation does not require an active consultation; clinical writes still do. Generate on demand from a consistent current authorized prescription projection. Recheck ownership or current grant at export time. Missing and non-visible records return the same 404; inactive accounts and unverified doctors return 403. Include source, issuer/review status, lifecycle/version, review history, and all prescription item fields; patient-added records must be labelled as patient-supplied and not doctor-issued. Return a private non-cacheable attachment. Do not persist a duplicate PDF or mutate prescription history/version. Unknown query parameters return 422. Characters outside WinAnsi are shown as explicit Unicode code points. Standard API request auditing records the route, actor, outcome, and status without storing PDF content.",
         "security": [
           {
             "FirebaseBearer": []
@@ -7717,7 +7717,20 @@
               "Content-Disposition": {
                 "schema": {
                   "type": "string"
-                }
+                },
+                "description": "attachment; filename=\"prescription-{prescription_id}.pdf\""
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "nosniff"
               }
             },
             "content": {
@@ -7725,16 +7738,6 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid action or malformed request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -7769,18 +7772,8 @@
               }
             }
           },
-          "409": {
-            "description": "State conflict, stale version, duplicate or idempotency mismatch",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "422": {
-            "description": "Field/business validation failed",
+            "description": "Invalid prescription ID or unknown query parameter",
             "content": {
               "application/json": {
                 "schema": {
@@ -7808,9 +7801,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Request quota store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
-        "x-allowed-actors": "Patient: own record or Verified Doctor: current category grant; clinical writes also require patient-approved consultation",
+        "x-allowed-actors": "Patient: own record or Verified Doctor: current prescriptions-category grant; active consultation is not required for this read operation",
         "parameters": [
           {
             "name": "prescription_id",
@@ -13300,7 +13303,7 @@
           "Documents"
         ],
         "summary": "Upload private patient file",
-        "description": "Allowed actor: Patient: own record or Verified Lab Staff: active matching laboratory membership. Lab requires active matching upload request, or supersedes_id from authorized lab correction. PDFs/JPEG/PNG <=10 MiB; file bytes validated. Lab cannot upload arbitrary patient files. ML-116: stage_for_report defaults to false. For an initial laboratory upload, false publishes immediately, consumes the request and notifies the patient; do not publish again. True stores a staged document bound to upload_request_id without consuming the request or notifying the patient. Publish that document using the reports endpoint with the same request and a lab_reference. Patient self-uploads must use false and publish without laboratory fields. Corrections cannot be staged.",
+        "description": "Allowed actor: Patient: own record or Verified Lab Staff: active matching laboratory membership. Lab requires active matching upload request, or supersedes_id from authorized lab correction. PDFs/JPEG/PNG <=10 MiB; file bytes validated. Lab cannot upload arbitrary patient files. ML-116: stage_for_report defaults to false. For an initial laboratory upload, false publishes immediately, consumes the request and notifies the patient; do not publish again. True stores a staged document bound to upload_request_id without consuming the request or notifying the patient. Publish that document using the reports endpoint with the same request and a lab_reference. Patient self-uploads must use false and publish without laboratory fields. Original-laboratory corrections may be staged with stage_for_report=true and supersedes_id set to the original document ID; omit upload_request_id and correction_reason. This remains allowed after the original request expires. Patient-source replacements use an owner-patient upload with stage_for_report=false, followed by the report versions endpoint. ML-143: Optional Idempotency-Key must be a UUID and is supported only for owner-patient report replacement uploads without supersedes_id, or staged original-laboratory corrections. Omit upload_request_id, verification_application_id and correction_reason. Keys are scoped to the authenticated actor and this upload operation. Current authorization and source-document state checks run before replay. Matching file bytes, normalized filename, patient, document type, media type, supersedes_id and staging mode return the same active document with HTTP 201 without another file or upload audit event. Different content/context or an inactive saved document returns 409 INVALID_STATE. Invalid key format/context returns 422. Requests without a key retain existing behavior. Preserve the key and file across lost responses, HTTP 408 and 429; same-key concurrent uploads are serialized in PostgreSQL. This does not grant permission for unrelated new uploads.",
         "security": [
           {
             "FirebaseBearer": []
@@ -13420,6 +13423,16 @@
         },
         "x-allowed-actors": "Patient: own record or Verified Lab Staff: active matching laboratory membership",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Optional actor-scoped UUID for report replacement uploads; reuse after a lost response. Unsupported upload contexts return 422; changed content returns 409 INVALID_STATE.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           {
             "name": "patient_id",
             "in": "path",
@@ -21105,6 +21118,17 @@
           },
           "is_prn": {
             "type": "boolean"
+          },
+          "suggested_reminder_times": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "time"
+            },
+            "title": "Suggested Reminder Times",
+            "description": "Optional clinician-authored non-clinical reminder suggestions. Patients must confirm reminder times before a schedule is saved.",
+            "maxItems": 4,
+            "default": []
           }
         },
         "required": [
@@ -23689,7 +23713,7 @@
           "stage_for_report": {
             "type": "boolean",
             "default": false,
-            "description": "Only initial laboratory reports may be staged. True stores the document without publication, request consumption or patient notification."
+            "description": "Initial laboratory reports or authorized original-laboratory corrections may be staged. Supply exactly one of upload_request_id or supersedes_id. True stores the document without publication, request consumption or patient notification; correction_reason must be absent. Patient self-uploads must use false."
           },
           "correction_reason": {
             "type": "string",
