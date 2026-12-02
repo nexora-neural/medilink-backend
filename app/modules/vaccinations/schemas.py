@@ -7,7 +7,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-
 VaccineName = Annotated[str, Field(min_length=1, max_length=200)]
 DoseDetails = Annotated[str, Field(max_length=200)]
 Notes = Annotated[str, Field(max_length=2000)]
@@ -85,7 +84,10 @@ class VaccinationVersionInput(VaccinationInput):
 
 
 class VaccinationsRead(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        from_attributes=True,
+    )
 
     id: UUID
     patient_user_id: UUID
@@ -103,7 +105,10 @@ class VaccinationsRead(BaseModel):
 
 
 class VaccinationsReadPage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        from_attributes=True,
+    )
 
     items: list[VaccinationsRead]
     page: int

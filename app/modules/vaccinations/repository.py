@@ -220,16 +220,18 @@ async def vaccination_history(db, record_id, page, page_size):
 
     total = len(lineage)
     offset = min((page - 1) * page_size, 2**63 - 1)
-    page_ids = lineage[offset:offset + page_size]
 
+    # Sort the complete lineage before applying pagination.
     rows = (
         await db.scalars(
             select(VaccinationsModel)
-            .where(columns.id.in_(page_ids))
+            .where(columns.id.in_(lineage))
             .order_by(
                 VaccinationsModel.created_at.desc(),
                 VaccinationsModel.id.desc(),
             )
+            .limit(page_size)
+            .offset(offset)
         )
     ).all()
 

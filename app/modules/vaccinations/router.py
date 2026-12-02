@@ -9,18 +9,27 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limits import RateLimitExceeded, RateLimitUnavailable
 from app.database.session import get_session
 from app.modules.identity.auth import AuthenticationError, get_verified_identity
+from app.modules.identity.request_limits import require_authenticated_rate_limit
 
 from .repository import fetch_one
 from .schemas import (
     VaccinationInput,
-    VaccinationVersionInput,
     VaccinationsRead,
     VaccinationsReadPage,
+    VaccinationVersionInput,
 )
 from .service import (
     VaccinationError,
@@ -38,6 +47,32 @@ class Error(BaseModel):
     message: str
     field_errors: dict[str, list[str]]
     request_id: str
+
+
+def _http_error_code(exc: HTTPException) -> str:
+    """Map HTTP status codes to stable vaccination API error codes."""
+
+    custom_code = getattr(exc, "error_code", None)
+    if custom_code:
+        return custom_code
+
+    status_codes = {
+        400: "BAD_REQUEST",
+        401: "AUTHENTICATION_REQUIRED",
+        403: "ACCESS_DENIED",
+        404: "RESOURCE_NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_ERROR",
+        429: "RATE_LIMITED",
+        500: "INTERNAL_ERROR",
+    }
+
+    detail = str(exc.detail).lower()
+
+    if exc.status_code == 403 and "verification" in detail:
+        return "VERIFICATION_REQUIRED"
+
+    return status_codes.get(exc.status_code, "REQUEST_ERROR")
 
 
 class VaccinationRoute(APIRoute):
@@ -63,12 +98,17 @@ class VaccinationRoute(APIRoute):
             except AuthenticationError:
                 raise
 
+            except (RateLimitExceeded, RateLimitUnavailable):
+                # Allow the application's registered handlers to return
+                # the correct 429 or 503 response.
+                raise
+
             except VaccinationError as exc:
                 status, code, message = exc.status, exc.code, str(exc)
 
             except HTTPException as exc:
                 status = exc.status_code
-                code = getattr(exc, "error_code", "REQUEST_ERROR")
+                code = _http_error_code(exc)
                 message = str(exc.detail)
 
             except RequestValidationError as exc:
@@ -119,9 +159,10 @@ class VaccinationRoute(APIRoute):
 router = APIRouter(
     tags=["Vaccinations"],
     route_class=VaccinationRoute,
+    dependencies=[Depends(require_authenticated_rate_limit)],
     responses={
         code: {"model": Error}
-        for code in (400, 401, 403, 404, 409, 422, 429, 500)
+        for code in (400, 401, 403, 404, 409, 422, 429, 500, 503)
     },
 )
 

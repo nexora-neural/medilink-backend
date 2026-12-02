@@ -1,4 +1,4 @@
-﻿from datetime import date, datetime, UTC
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -76,8 +76,12 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         save = AsyncMock()
 
         with (
-            patch.object(service.repository, "lock_vaccination", AsyncMock(return_value=self.original)),
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service.repository, "insert_vaccination", insert),
             patch.object(service.repository, "mark_superseded", mark),
             patch.object(service, "append_event", audit),
@@ -108,8 +112,12 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         self.original.recorded_by = self.doctor
 
         with (
-            patch.object(service.repository, "lock_vaccination", AsyncMock(return_value=self.original)),
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
         ):
             with self.assertRaises(HTTPException) as raised:
                 await service.create_version(
@@ -132,7 +140,9 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service.repository, "insert_vaccination", AsyncMock()) as insert,
         ):
             with self.assertRaises(HTTPException) as raised:
@@ -153,8 +163,12 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         save = AsyncMock()
 
         with (
-            patch.object(service.repository, "lock_vaccination", AsyncMock(return_value=self.original)),
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service.repository, "insert_vaccination", insert),
             patch.object(service, "lock_and_replay", replay),
             patch.object(service, "request_digest", return_value="test-digest"),
@@ -178,8 +192,12 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         self.original.status = "superseded"
 
         with (
-            patch.object(service.repository, "lock_vaccination", AsyncMock(return_value=self.original)),
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service, "lock_and_replay", AsyncMock(return_value=None)),
             patch.object(service, "request_digest", return_value="test-digest"),
             patch.object(service.repository, "insert_vaccination", AsyncMock()) as insert,
@@ -211,7 +229,9 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service.repository, "insert_vaccination", AsyncMock()) as insert,
         ):
             with self.assertRaises(HTTPException) as raised:
@@ -234,7 +254,9 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})),
+            patch.object(
+                service.repository, "fetch_one", AsyncMock(return_value={"status": "active"})
+            ),
             patch.object(service.repository, "insert_vaccination", AsyncMock()) as insert,
             patch.object(service, "_grant", AsyncMock(return_value=None)),
         ):
@@ -254,7 +276,8 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         from app.modules.vaccinations.router import router
 
         route = next(
-            route for route in router.routes
+            route
+            for route in router.routes
             if getattr(route, "operation_id", None) == "medilink_036"
         )
 
@@ -271,15 +294,15 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         from app.modules.vaccinations.router import router
 
         route = next(
-            route for route in router.routes
+            route
+            for route in router.routes
             if getattr(route, "operation_id", None) == "medilink_035"
         )
 
-        headers = {
-            parameter.alias: parameter
-            for parameter in route.dependant.header_params
-        }
+        headers = {parameter.alias: parameter for parameter in route.dependant.header_params}
         self.assertIn("Idempotency-Key", headers)
-        self.assertTrue(headers["Idempotency-Key"].default is __import__("pydantic").fields.PydanticUndefined)
+        self.assertTrue(
+            headers["Idempotency-Key"].default is __import__("pydantic").fields.PydanticUndefined
+        )
         self.assertEqual(headers["Idempotency-Key"].field_info.metadata[0].min_length, 8)
         self.assertEqual(headers["Idempotency-Key"].field_info.metadata[1].max_length, 128)

@@ -17,9 +17,9 @@ from app.modules.audit.service import append_event
 from . import repository
 from .schemas import (
     VaccinationInput,
-    VaccinationVersionInput,
     VaccinationsRead,
     VaccinationsReadPage,
+    VaccinationVersionInput,
 )
 
 
@@ -232,7 +232,6 @@ async def create_vaccination(
         request_id=request_id,
         metadata={
             "source": source,
-            "patient_user_id": str(patient_id),
         },
     )
 
@@ -334,7 +333,6 @@ async def create_version(
         metadata={
             "source": source,
             "supersedes_id": str(record_id),
-            "reason": body.reason,
         },
     )
 
