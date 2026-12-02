@@ -211,6 +211,49 @@ class VaccinationHistoryPostgresTests(IsolatedAsyncioTestCase):
 
         return record_ids
 
+
+    async def test_nonempty_vaccination_list_returns_200(self):
+        payload = {
+            "consultation_id": str(self.consultation_id),
+            "vaccine_name": "Tetanus",
+            "administered_on": "2026-01-10",
+            "dose_details": "Dose 1",
+            "next_dose_on": "2027-01-10",
+        }
+
+        created = await self.client.post(self.patient_path, json=payload)
+        self.assertEqual(created.status_code, 201, created.text)
+        record_id = created.json()["id"]
+
+        for actor in (self.doctor, self.patient):
+            with self.subTest(actor=actor.firebase_uid):
+                self.actor = actor
+                response = await self.client.get(self.patient_path)
+                self.assertEqual(response.status_code, 200, response.text)
+
+                body = response.json()
+                self.assertEqual(body["total"], 1)
+                self.assertEqual(body["page"], 1)
+                self.assertEqual(body["page_size"], 20)
+                self.assertEqual(len(body["items"]), 1)
+
+                item = body["items"][0]
+                self.assertEqual(item["id"], record_id)
+                self.assertEqual(item["vaccine_name"], "Tetanus")
+                self.assertEqual(item["dose_details"], "Dose 1")
+                self.assertEqual(item["next_dose_on"], "2027-01-10")
+                self.assertEqual(item["source"], "doctor")
+                self.assertNotIn("total", item)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+                beyond = await self.client.get(
+                    self.patient_path,
+                    params={"page": 2, "page_size": 1},
+                )
+                self.assertEqual(beyond.status_code, 200, beyond.text)
+                self.assertEqual(beyond.json()["items"], [])
+                self.assertEqual(beyond.json()["total"], 1)
+
     async def test_history_pages_return_newest_version_first(self):
         record_ids = await self.create_vaccination_chain()
 

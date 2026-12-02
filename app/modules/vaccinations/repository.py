@@ -103,7 +103,11 @@ async def list_active(
     rows = (await db.execute(statement)).mappings().all()
 
     return {
-        "items": [row for row in rows if row["id"] is not None],
+        "items": [
+            {column.key: row[column.key] for column in vaccination_columns}
+            for row in rows
+            if row["id"] is not None
+        ],
         "page": page,
         "page_size": page_size,
         "total": rows[0]["total"],
