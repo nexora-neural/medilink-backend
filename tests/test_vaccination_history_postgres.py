@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.core.rate_limits import RateLimitExceeded
 from app.database.session import get_session
 from app.main import app
 from app.modules.consent.models import AccessGrant, GrantCategory
@@ -418,3 +419,79 @@ class VaccinationHistoryPostgresTests(IsolatedAsyncioTestCase):
                     params=params,
                 )
                 self.assertEqual(422, response.status_code, response.text)
+
+    async def test_inactive_account_returns_access_denied_envelope(self):
+        self.patient.status = "disabled"
+        await self.db.commit()
+        self.actor = self.patient
+
+        response = await self.client.get(self.patient_path)
+
+        self.assertEqual(response.status_code, 403, response.text)
+
+        body = response.json()
+        self.assertEqual(body["code"], "ACCESS_DENIED")
+        self.assertEqual(body["field_errors"], {})
+        self.assertEqual(
+            body["request_id"],
+            response.headers["X-Request-ID"],
+        )
+        self.assertTrue(body["message"])
+        self.assertEqual(
+            response.headers["Cache-Control"],
+            "no-store",
+        )
+
+    async def test_unverified_doctor_returns_verification_required_envelope(self):
+        profile = await self.db.scalar(
+            select(ProfessionalProfile).where(
+                ProfessionalProfile.user_id == self.doctor_id
+            )
+        )
+        self.assertIsNotNone(profile)
+
+        profile.verification_status = "pending"
+        await self.db.commit()
+        self.actor = self.doctor
+
+        response = await self.client.get(self.patient_path)
+
+        self.assertEqual(response.status_code, 403, response.text)
+
+        body = response.json()
+        self.assertEqual(body["code"], "VERIFICATION_REQUIRED")
+        self.assertEqual(body["field_errors"], {})
+        self.assertEqual(
+            body["request_id"],
+            response.headers["X-Request-ID"],
+        )
+        self.assertTrue(body["message"])
+        self.assertEqual(
+            response.headers["Cache-Control"],
+            "no-store",
+        )
+
+    async def test_rate_limit_returns_limited_envelope_and_retry_after(self):
+        async def reject_rate_limit():
+            raise RateLimitExceeded(37)
+
+        app.dependency_overrides[
+            require_authenticated_rate_limit
+        ] = reject_rate_limit
+
+        response = await self.client.get(self.patient_path)
+
+        self.assertEqual(response.status_code, 429, response.text)
+
+        body = response.json()
+        self.assertEqual(body["code"], "RATE_LIMITED")
+        self.assertEqual(body["field_errors"], {})
+        self.assertEqual(
+            body["request_id"],
+            response.headers["X-Request-ID"],
+        )
+        self.assertEqual(response.headers["Retry-After"], "37")
+        self.assertEqual(
+            response.headers["Cache-Control"],
+            "no-store",
+        )
