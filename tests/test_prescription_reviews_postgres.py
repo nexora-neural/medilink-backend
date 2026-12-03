@@ -263,6 +263,63 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         result = await self.client.post(path, json=payload)
         self.assertEqual(result.status_code, 403, result.text)
 
+    async def test_doctor_replacement_and_renewal_keep_reviewed_evidence(self):
+        review = await self.post_review(json={"outcome": "reviewed"})
+        self.assertEqual(review.status_code, 201, review.text)
+        evidence_id = str(self.prescription_id)
+        today = datetime.now(UTC).date()
+        payload = {
+            "starts_on": today.isoformat(),
+            "ends_on": (today + timedelta(days=5)).isoformat(),
+            "consultation_id": str(self.consultation.id),
+            "items": [
+                {
+                    "medicine_name_snapshot": "Synthetic medicine",
+                    "dose_text": "1 tablet",
+                    "frequency": "Daily",
+                    "route": "Oral",
+                    "duration_days": 6,
+                    "quantity": 6,
+                    "quantity_unit": "tablet",
+                    "is_prn": False,
+                }
+            ],
+        }
+        draft = await self.client.post(
+            f"/api/v1/patients/{self.patient_id}/prescriptions",
+            json={**payload, "evidence_prescription_id": evidence_id},
+        )
+        self.assertEqual(draft.status_code, 201, draft.text)
+        parent_id = draft.json()["prescription"]["id"]
+        prefix = "/api/v1/prescriptions"
+        issued = await self.client.post(f"{prefix}/{parent_id}/issue")
+        self.assertEqual(issued.status_code, 200, issued.text)
+
+        for operation in ("versions", "renewals"):
+            with self.subTest(operation=operation):
+                result = await self.client.post(
+                    f"{prefix}/{parent_id}/{operation}",
+                    json={**payload, "reason": "Synthetic lifecycle change"},
+                )
+                self.assertEqual(result.status_code, 201, result.text)
+                child = result.json()["prescription"]
+                self.assertEqual(child["previous_prescription_id"], parent_id)
+                self.assertEqual(child["evidence_prescription_id"], evidence_id)
+                parent_id = child["id"]
+                issued = await self.client.post(f"{prefix}/{parent_id}/issue")
+                self.assertEqual(issued.status_code, 200, issued.text)
+                detail = await self.client.get(f"{prefix}/{parent_id}")
+                self.assertEqual(detail.status_code, 200, detail.text)
+                self.assertEqual(
+                    detail.json()["prescription"]["evidence_prescription_id"], evidence_id
+                )
+
+        evidence = await self.client.get(f"{prefix}/{evidence_id}")
+        self.assertEqual(evidence.status_code, 200, evidence.text)
+        self.assertEqual(evidence.json()["prescription"]["source"], "patient")
+        self.assertEqual(evidence.json()["prescription"]["status"], "active")
+        self.assertEqual(len(await self.review_rows()), 1)
+
     async def test_later_review_appends_history_and_supersedes_projection_only(self):
         first = await self.post_review(self.path, json={"outcome": "approved"})
         second = await self.post_review(

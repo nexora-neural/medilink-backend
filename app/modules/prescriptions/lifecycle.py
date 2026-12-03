@@ -194,6 +194,7 @@ async def create_version(
             session, patient_id=rx.patient_user_id, actor_id=user.id, source=source, payload=payload
         )
         child.previous_prescription_id = rx.id
+        child.evidence_prescription_id = rx.evidence_prescription_id
         child.status_reason = payload.reason
         await record(session, child, user, action, payload.reason, None, 0, rx.id)
         await append_event(
