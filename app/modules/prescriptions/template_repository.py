@@ -15,7 +15,7 @@ from app.modules.prescriptions.ocr_template_models import (
     PrescriptionTemplateItemModel,
     PrescriptionTemplateModel,
 )
-from app.modules.prescriptions.schemas import PrescriptionItemInput
+from app.modules.prescriptions.template_schemas import TemplateItemInput
 
 
 async def get_user_status(session: AsyncSession, user_id: UUID):
@@ -37,6 +37,14 @@ async def lock_owned_template(
         )
         .with_for_update()
         .execution_options(populate_existing=True)
+    )
+
+
+async def get_template_owner(session: AsyncSession, template_id: UUID) -> UUID | None:
+    return await session.scalar(
+        select(PrescriptionTemplateModel.doctor_user_id).where(
+            PrescriptionTemplateModel.id == template_id
+        )
     )
 
 
@@ -107,7 +115,7 @@ async def create_template(
 async def add_items(
     session: AsyncSession,
     template_id: UUID,
-    items: list[PrescriptionItemInput],
+    items: list[TemplateItemInput],
 ) -> None:
     session.add_all(
         [
@@ -125,7 +133,7 @@ async def add_items(
 async def replace_items(
     session: AsyncSession,
     template_id: UUID,
-    items: list[PrescriptionItemInput],
+    items: list[TemplateItemInput],
 ) -> None:
     await session.execute(
         delete(PrescriptionTemplateItemModel).where(

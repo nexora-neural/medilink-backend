@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Request, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import async_session
@@ -13,6 +14,10 @@ from app.modules.audit.models import AuditEvent, BackupRun, JobRun
 from app.modules.audit.schemas import AuditEventInput
 
 logger = logging.getLogger(__name__)
+
+
+class RequestAuditUnavailable(Exception):
+    """The request audit event could not be persisted."""
 
 
 async def append_event(
@@ -51,7 +56,11 @@ async def record_api_request(request: Request, response: Response) -> None:
     route_template = getattr(route, "path", None) or "unmatched"
     status_code = response.status_code
     outcome = (
-        "success" if status_code < 400 else "denied" if status_code in {401, 403} else "failed"
+        "success"
+        if status_code < 400
+        else "denied"
+        if status_code in {401, 403} or getattr(request.state, "audit_access_denied", False)
+        else "failed"
     )
     event = {
         "action": "api.request",
@@ -75,12 +84,25 @@ async def record_api_request(request: Request, response: Response) -> None:
         session_factory = async_session
     try:
         async with session_factory() as session:
+            # A write transaction may have committed this event together with
+            # the business change just before the connection reported an
+            # ambiguous commit result. Reuse that durable evidence instead of
+            # appending a duplicate request event.
+            existing = await session.scalar(
+                select(AuditEvent.id).where(
+                    AuditEvent.action == "api.request",
+                    AuditEvent.request_id == event["request_id"],
+                )
+            )
+            if existing is not None:
+                return
             await append_event(session, **event)
             await session.commit()
     except Exception:
         # Do not include request payloads, headers, SQL parameters or exception
         # details in logs; the request ID is sufficient for operational triage.
         logger.error("Could not persist API audit event (request_id=%s)", request.state.request_id)
+        raise RequestAuditUnavailable from None
 
 
 async def record_job_attempt(

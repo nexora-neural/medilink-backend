@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -478,6 +478,46 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         with self.assertRaises(AuthenticationError) as caught:
             await self.doctor_access()
         self.assertEqual(caught.exception.status_code, 403)
+
+    async def assert_issue_denied_without_mutation(self, draft):
+        draft_id, version = draft.id, draft.version
+        async with self.prescription_client(self.doctor) as client:
+            response = await client.post(f"/api/v1/prescriptions/{draft_id}/issue")
+        self.assert_access_denied(response)
+
+        stored = await repository.find_prescription(self.db, draft_id)
+        self.assertEqual(stored.status, "draft")
+        self.assertEqual(stored.version, version)
+        self.assertIsNone(stored.issued_at)
+        event_count = await self.db.scalar(
+            select(func.count())
+            .select_from(AuditEvent)
+            .where(
+                AuditEvent.target_id == draft_id,
+                AuditEvent.action == "prescription.issued",
+            )
+        )
+        self.assertEqual(event_count, 0)
+
+    async def test_unverified_doctor_cannot_issue_draft(self):
+        draft = (await self.create_doctor_draft_for_authorization()).prescription
+        profile = await self.db.get(ProfessionalProfile, self.doctor.id)
+        profile.verification_status = "pending"
+        await self.db.flush()
+        await self.assert_issue_denied_without_mutation(draft)
+
+    async def test_revoked_grant_cannot_issue_draft(self):
+        draft = (await self.create_doctor_draft_for_authorization()).prescription
+        self.grant.status = "revoked"
+        self.grant.revoked_at = datetime.now(UTC)
+        await self.db.flush()
+        await self.assert_issue_denied_without_mutation(draft)
+
+    async def test_ended_consultation_cannot_issue_draft(self):
+        draft = (await self.create_doctor_draft_for_authorization()).prescription
+        self.consultation.ended_at = datetime.now(UTC)
+        await self.db.flush()
+        await self.assert_issue_denied_without_mutation(draft)
 
     async def test_doctor_create_persists_source_items_and_audit(self):
         body = self.payload().model_copy(update={"consultation_id": self.consultation.id})

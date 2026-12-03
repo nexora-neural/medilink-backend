@@ -117,9 +117,11 @@ async def audit(db, actor, page, page_size, action, start, end, request_id):
     )
 
 
-async def activity(db, actor, patient_id, page, page_size):
+async def activity(db, actor, patient_id, page, page_size, *, request=None):
     await require_role(db, actor, "patient")
     if actor.id != patient_id:
+        if request is not None:
+            request.state.audit_access_denied = True
         raise HTTPException(404, "Patient activity not found.")
     if (
         await db.scalar(select(PatientProfile.user_id).where(PatientProfile.user_id == actor.id))

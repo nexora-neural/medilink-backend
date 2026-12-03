@@ -156,6 +156,40 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             json={"snoozed_until": until.isoformat()},
         )
 
+    async def test_dose_response_retry_and_correction_persist_safe_audit(self):
+        schedule_id = await self.create_schedule()
+        occurrence = await self.add_occurrence(schedule_id, self.now - timedelta(minutes=5))
+        path = f"/api/v1/dose-occurrences/{occurrence.id}/responses"
+        headers = {"Idempotency-Key": "ml215-dose-response-key"}
+        first = await self.client.post(path, json={"response": "skipped"}, headers=headers)
+        self.assertEqual(first.status_code, 201, first.text)
+        replay = await self.client.post(path, json={"response": "skipped"}, headers=headers)
+        self.assertEqual(replay.status_code, 201, replay.text)
+        self.assertEqual(first.json(), replay.json())
+        correction = await self.client.post(
+            f"/api/v1/medication-logs/{first.json()['id']}/corrections",
+            json={
+                "response": "taken",
+                "reported_taken_at": (self.now - timedelta(minutes=1)).isoformat(),
+                "correction_reason": "Synthetic private reason",
+            },
+            headers={"Idempotency-Key": "ml215-dose-correction-key"},
+        )
+        self.assertEqual(correction.status_code, 201, correction.text)
+        logs = (await self.db.scalars(select(MedicationLog).where(
+            MedicationLog.dose_occurrence_id == occurrence.id
+        ))).all()
+        self.assertEqual(len(logs), 2)
+        events = (await self.db.scalars(select(AuditEvent).where(
+            AuditEvent.target_id.in_([row.id for row in logs]),
+            AuditEvent.action.in_(["medication_log.created", "medication_log.corrected"]),
+        ))).all()
+        self.assertCountEqual([event.action for event in events],
+                              ["medication_log.created", "medication_log.corrected"])
+        for event in events:
+            self.assertEqual(event.metadata_, {"dose_occurrence_id": str(occurrence.id)})
+            self.assertNotIn("Synthetic private reason", str(event.metadata_))
+
     async def grant(self, *, category="medication_logs", expires_at=None):
         grant = AccessGrant(
             patient_user_id=self.patient.id,

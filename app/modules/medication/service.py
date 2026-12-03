@@ -41,6 +41,13 @@ class MedicationScheduleError(Exception):
         super().__init__(message)
 
 
+class ConcealedMedicationAccessDenied(MedicationScheduleError):
+    """An access denial with the same public response as a missing resource."""
+
+    def __init__(self):
+        super().__init__(404, "RESOURCE_NOT_FOUND", "Medication resource was not found.")
+
+
 def error(status, code, message):
     raise MedicationScheduleError(status, code, message)
 
@@ -73,7 +80,7 @@ async def active_roles(session, actor_id):
 async def patient_actor(session, actor_id, patient_id):
     roles = await active_roles(session, actor_id)
     if actor_id != patient_id:
-        missing()
+        raise ConcealedMedicationAccessDenied()
     if "patient" not in roles:
         error(403, "ACCESS_DENIED", "A current Patient role is required.")
     if await session.get(PatientProfile, patient_id) is None:
@@ -87,7 +94,7 @@ async def read_access(session, actor, patient_id):
             missing()
         return
     if "doctor" not in roles:
-        missing()
+        raise ConcealedMedicationAccessDenied()
     await require_verified_professional(session, actor, "doctor")
     profile = await session.scalar(
         select(ProfessionalProfile.user_id)
@@ -145,7 +152,7 @@ async def read_access(session, actor, patient_id):
             if patient_status != "active":
                 error(403, "ACCOUNT_INACTIVE", "Patient account is inactive.")
             return
-    missing()
+    raise ConcealedMedicationAccessDenied()
 
 
 def validate_course(item, prescription, payload, now):
@@ -310,6 +317,11 @@ async def create_schedule(session, actor, patient_id, payload, request_id):
             session, payload.prescription_item_id, patient_id
         )
         if context is None:
+            owner_id = await repository.get_prescription_item_patient_id(
+                session, payload.prescription_item_id
+            )
+            if owner_id is not None and owner_id != patient_id:
+                raise ConcealedMedicationAccessDenied()
             missing()
         item, prescription = context
         now = await session.scalar(select(func.clock_timestamp()))
@@ -352,8 +364,10 @@ async def owned_context(session, schedule_id, actor_id):
     await patient_actor(session, actor_id, actor_id)
     # Read ownership without locking, then acquire parent/item locks consistently.
     existing = await session.get(MedicationSchedule, schedule_id)
-    if existing is None or existing.patient_user_id != actor_id:
+    if existing is None:
         missing()
+    if existing.patient_user_id != actor_id:
+        raise ConcealedMedicationAccessDenied()
     context = await repository.lock_item_context(session, existing.prescription_item_id, actor_id)
     if context is None:
         missing()

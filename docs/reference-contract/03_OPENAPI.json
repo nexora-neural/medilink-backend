@@ -22138,6 +22138,64 @@
           "prescription"
         ]
       },
+      "PrescriptionTemplateItemInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "medicine_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "medicine_name_snapshot": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "dose_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "route": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "frequency": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "duration_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "quantity": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "quantity_unit": {
+            "type": "string",
+            "enum": [
+              "tablet",
+              "capsule",
+              "mL"
+            ]
+          },
+          "is_prn": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "medicine_name_snapshot",
+          "dose_text",
+          "frequency",
+          "is_prn"
+        ]
+      },
       "PrescriptionTemplateInput": {
         "type": "object",
         "additionalProperties": false,
@@ -22158,7 +22216,7 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "$ref": "#/components/schemas/PrescriptionItemInput"
+              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
             }
           }
         },
@@ -22200,7 +22258,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PrescriptionItemInput"
+              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
             }
           },
           "created_at": {
@@ -22248,7 +22306,7 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "$ref": "#/components/schemas/PrescriptionItemInput"
+              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
             }
           }
         }

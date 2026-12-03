@@ -43,6 +43,8 @@ class ClinicalRoute(APIRoute):
                     raise
                 status, code, message = 400, "BAD_REQUEST", "Malformed JSON."
             except HTTPException as exc:
+                if isinstance(exc, service.ConcealedAccessDenied):
+                    request.state.audit_access_denied = True
                 codes = {
                     403: "ACCESS_DENIED",
                     404: "RESOURCE_NOT_FOUND",

@@ -107,6 +107,7 @@ async def process_active_schedules(
     *,
     now: datetime | None = None,
     batch_size: int = 100,
+    request_id: str | None = None,
 ) -> int:
     """Generate one row per scheduled time, evaluate status and enqueue reminders.
 
@@ -240,13 +241,12 @@ async def process_active_schedules(
         if medication_in_app_enabled and (schedule.ends_at is None or now < schedule.ends_at):
             changed += await _deliver_due_reminders(session, schedule, now, active_since)
 
-    if changed:
-        await append_event(
-            session,
-            action="dose_occurrence.worker_processed",
-            target_type="dose_occurrence_worker",
-            outcome="success",
-            request_id=f"dose-occurrence-worker:{uuid4()}",
-            metadata={"result_count": changed},
-        )
+    await append_event(
+        session,
+        action="dose_occurrence.worker_processed",
+        target_type="dose_occurrence_worker",
+        outcome="success",
+        request_id=request_id or f"dose-occurrence-worker:{uuid4()}",
+        metadata={"result_count": changed},
+    )
     return changed

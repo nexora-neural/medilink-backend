@@ -35,6 +35,13 @@ def missing():
     raise HTTPException(404, "Clinical resource was not found.")
 
 
+class ConcealedAccessDenied(HTTPException):
+    """A denied access check whose public response conceals the resource."""
+
+    def __init__(self):
+        super().__init__(404, "Clinical resource was not found.")
+
+
 class ClinicalConflict(HTTPException):
     def __init__(self, code: str, detail: str):
         super().__init__(409, detail)
@@ -64,7 +71,7 @@ async def access(db, actor: User, patient_id: UUID, body: ClinicalInput | None =
                 raise HTTPException(422, "Omit consultation_id for a patient entry.")
         return "patient", None
     if "doctor" not in roles:
-        missing()
+        raise ConcealedAccessDenied()
     if await repository.verified_doctor(db, actor.id) is None:
         raise HTTPException(403, "Doctor verification is required.")
     if body is not None and body.consultation_id is None:
@@ -109,7 +116,7 @@ async def access(db, actor: User, patient_id: UUID, body: ClinicalInput | None =
             raise HTTPException(403, "Patient account is inactive.")
         return "doctor", grant.organization_id
     # Conceal another patient's record and expired/revoked/foreign contexts.
-    missing()
+    raise ConcealedAccessDenied()
 
 
 async def list_patient_records(db, actor, patient_id, query: ClinicalListQuery, request_id):
@@ -164,7 +171,7 @@ async def create_version(
         if actor.id != original["recorded_by"] or source != original["source"]:
             raise HTTPException(403, "Only the original author may correct this record.")
         if source == "doctor" and organization_id != original["organization_id"]:
-            missing()
+            raise ConcealedAccessDenied()
         if body.type != original["type"]:
             raise HTTPException(422, "The corrected record type must match the original.")
 

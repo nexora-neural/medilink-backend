@@ -129,7 +129,9 @@ class VaccinationRoute(APIRoute):
                     fields.setdefault(field, []).append(error["msg"])
 
             except Exception:
-                logger.exception(
+                # Exception messages may contain clinical or SQL context.
+                # Keep only the correlation ID in service logs.
+                logger.error(
                     "Vaccination request failed [request_id=%s]",
                     request_id,
                 )

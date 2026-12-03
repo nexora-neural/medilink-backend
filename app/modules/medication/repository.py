@@ -38,6 +38,14 @@ async def get_prescription_item(session, item_id):
     return await session.get(PrescriptionItem, item_id)
 
 
+async def get_prescription_item_patient_id(session, item_id):
+    return await session.scalar(
+        select(Prescription.patient_user_id)
+        .join(PrescriptionItem, PrescriptionItem.prescription_id == Prescription.id)
+        .where(PrescriptionItem.id == item_id)
+    )
+
+
 async def lock_item_context(session, item_id, patient_id):
     # Match prescription mutation order: parent prescription, item, then schedule.
     prescription = await session.scalar(

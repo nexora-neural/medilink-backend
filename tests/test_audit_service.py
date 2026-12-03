@@ -31,11 +31,19 @@ class FakeSession:
     def add(self, value):
         self.events.append(value)
 
+    async def scalar(self, statement):
+        return None
+
     async def flush(self):
         return None
 
     async def commit(self):
         self.committed = True
+
+
+class FailingCommitSession(FakeSession):
+    async def commit(self):
+        raise RuntimeError("synthetic database password")
 
 
 class AuditEventSchemaTests(unittest.TestCase):
@@ -59,6 +67,27 @@ class AuditEventSchemaTests(unittest.TestCase):
                     outcome="success",
                     request_id="req-123",
                     metadata={key: value},
+                )
+
+    def test_accepts_dose_occurrence_metadata_only_as_uuid(self):
+        occurrence_id = uuid4()
+        event = AuditEventInput(
+            action="medication_log.created",
+            target_type="medication_log",
+            outcome="success",
+            request_id="req-123",
+            metadata={"dose_occurrence_id": str(occurrence_id)},
+        )
+
+        self.assertEqual(event.metadata["dose_occurrence_id"], str(occurrence_id))
+        for value in ("patient diagnosis", occurrence_id, None):
+            with self.subTest(value_type=type(value).__name__), self.assertRaises(ValidationError):
+                AuditEventInput(
+                    action="medication_log.created",
+                    target_type="medication_log",
+                    outcome="success",
+                    request_id="req-123",
+                    metadata={"dose_occurrence_id": value},
                 )
 
     def test_rejects_multiple_actor_identities(self):
@@ -87,6 +116,41 @@ class AuditEventSchemaTests(unittest.TestCase):
 
 
 class ApiRequestAuditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concealed_404_marker_is_denied_but_missing_404_is_failed(self):
+        session = FakeSession()
+        app.state.audit_session_factory = lambda: session
+        try:
+            events = []
+            for denied in (True, False):
+                scope = {
+                    "app": app,
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "https",
+                    "path": "/api/v1/patients/{patient_id}/activity",
+                    "raw_path": b"/api/v1/patients/opaque-id/activity",
+                    "query_string": b"",
+                    "headers": [],
+                    "server": ("test.local", 443),
+                    "client": ("127.0.0.1", 10000),
+                    "root_path": "",
+                    "state": {
+                        "request_id": f"req-{denied}",
+                        "audit_actor_user_id": uuid4(),
+                        "audit_access_denied": denied,
+                    },
+                    "route": SimpleNamespace(
+                        path="/api/v1/patients/{patient_id}/activity"
+                    ),
+                }
+                await service.record_api_request(Request(scope), Response(status_code=404))
+            events = session.events
+        finally:
+            del app.state.audit_session_factory
+
+        self.assertEqual([event.outcome for event in events], ["denied", "failed"])
+
     async def test_request_audit_records_route_actor_and_outcome_without_secrets(self):
         actor_id = uuid4()
         session = FakeSession()
@@ -185,6 +249,24 @@ class ApiRequestAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.events), 1)
         self.assertEqual(session.events[0].outcome, "denied")
         self.assertIsNotNone(session.events[0].actor_user_id)
+
+    async def test_audit_store_failure_returns_503_and_sanitizes_log(self):
+        app.state.audit_session_factory = lambda: FailingCommitSession()
+        with (
+            patch(
+                "app.modules.organizations.service.repository.list_organizations",
+                new=AsyncMock(return_value=([], 0)),
+            ),
+            self.assertLogs("app.modules.audit.service", level="ERROR") as captured,
+        ):
+            response = await self.client.get("/api/v1/organizations")
+
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(response.json()["code"], "AUDIT_UNAVAILABLE")
+        self.assertTrue(response.headers.get("X-Request-ID"))
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn("Could not persist API audit event", captured.output[0])
+        self.assertNotIn("synthetic database password", captured.output[0])
 
     async def test_job_attempt_is_recorded_without_error_details(self):
         session = FakeSession()

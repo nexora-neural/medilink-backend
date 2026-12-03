@@ -45,6 +45,8 @@ class ScheduleRoute(APIRoute):
             except AuthenticationError:
                 raise
             except service.MedicationScheduleError as exc:
+                if isinstance(exc, service.ConcealedMedicationAccessDenied):
+                    request.state.audit_access_denied = True
                 status, code, message = exc.status, exc.code, exc.message
             except HTTPException as exc:
                 if exc.status_code != 403:

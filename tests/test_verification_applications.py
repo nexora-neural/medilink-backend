@@ -188,10 +188,14 @@ class ServiceTests(IsolatedAsyncioTestCase):
             ),
             patch.object(service.repository, "get_user_applications", AsyncMock(return_value=[])),
             patch.object(service.repository, "get_owned_evidence", AsyncMock(return_value=None)),
+            patch.object(
+                service.repository, "get_evidence_owner_id", AsyncMock(return_value=uuid4())
+            ),
         ):
             with self.assertRaises(service.AuthenticationError) as ctx:
                 await service.submit_application(self.db, self.user, self.request, payload)
         self.assertEqual(ctx.exception.status_code, 404)
+        self.assertTrue(self.request.state.audit_access_denied)
         self.db.commit.assert_not_awaited()
 
     async def test_paged_list(self):

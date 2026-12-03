@@ -1,6 +1,8 @@
 """ML-172 shortcut ownership, state and prescription safety regressions."""
 
+import json
 from contextlib import ExitStack
+from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
@@ -37,6 +39,11 @@ class TemplateContractTests(TestCase):
                 "template_type": "template",
                 "items": [ITEM],
                 "patient_id": str(uuid4()),
+            },
+            {
+                "name": "Good",
+                "template_type": "template",
+                "items": [{**ITEM, "suggested_reminder_times": ["08:00"]}],
             },
         ]:
             self.assertEqual(self.client.post(ROOT, json=body).status_code, 422)
@@ -92,6 +99,33 @@ class TemplateContractTests(TestCase):
 
     def test_openapi_documents_full_contract_response_set(self):
         spec = self.client.get("/openapi.json").json()
+        template_item_schemas = spec["components"]["schemas"]
+        for schema_name in ("TemplateItemInput-Input", "TemplateItemInput-Output"):
+            with self.subTest(schema=schema_name):
+                self.assertNotIn(
+                    "suggested_reminder_times",
+                    template_item_schemas[schema_name]["properties"],
+                )
+
+        reference = json.loads(
+            (Path(__file__).parents[1] / "docs/reference-contract/03_OPENAPI.json").read_text()
+        )
+        reference_schemas = reference["components"]["schemas"]
+        self.assertNotIn(
+            "suggested_reminder_times",
+            reference_schemas["PrescriptionTemplateItemInput"]["properties"],
+        )
+        for schema_name in (
+            "PrescriptionTemplateInput",
+            "PrescriptionTemplateRead",
+            "PrescriptionTemplatePatch",
+        ):
+            with self.subTest(reference_schema=schema_name):
+                item_schema = reference_schemas[schema_name]["properties"]["items"]["items"]
+                self.assertEqual(
+                    item_schema["$ref"],
+                    "#/components/schemas/PrescriptionTemplateItemInput",
+                )
 
         error_codes = {
             "400",

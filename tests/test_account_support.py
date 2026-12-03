@@ -29,6 +29,7 @@ MFA = {"sign_in_second_factor": "phone"}
 class AccountSupportAuthTests(IsolatedAsyncioTestCase):
     async def test_unauthenticated_search_is_rejected_without_database(self):
         session = AsyncMock()
+        session.scalar.return_value = None
         session_context = MagicMock()
         session_context.__aenter__ = AsyncMock(return_value=session)
         session_context.__aexit__ = AsyncMock(return_value=False)

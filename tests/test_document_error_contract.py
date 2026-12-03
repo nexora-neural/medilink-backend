@@ -2,10 +2,12 @@
 """Tests for ML-36 document error responses."""
 
 import json
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+from app.modules.documents import service
 from app.modules.documents.errors import (
     DocumentError,
     document_error_handler,
@@ -15,6 +17,28 @@ from app.modules.documents.service import _reject
 
 
 class TestDocumentErrorContract(IsolatedAsyncioTestCase):
+
+    async def test_hidden_document_denial_marks_audit_without_changing_public_404(self):
+        request = SimpleNamespace(state=SimpleNamespace(request_id="synthetic-request"))
+        doc = SimpleNamespace(status="active")
+        actor = SimpleNamespace(status="active")
+        with (
+            patch.object(service.repository, "document_by_id", new=AsyncMock(return_value=doc)),
+            patch.object(service, "_authorized", new=AsyncMock(return_value=False)),
+        ):
+            with self.assertRaises(DocumentError) as hidden:
+                await service.permitted_document(AsyncMock(), actor, uuid4(), "synthetic-request")
+        response = await document_error_handler(request, hidden.exception)
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(request.state.audit_access_denied)
+
+        missing_request = SimpleNamespace(state=SimpleNamespace(request_id="synthetic-request"))
+        with patch.object(service.repository, "document_by_id", new=AsyncMock(return_value=None)):
+            with self.assertRaises(DocumentError) as missing:
+                await service.permitted_document(AsyncMock(), actor, uuid4(), "synthetic-request")
+        missing_response = await document_error_handler(missing_request, missing.exception)
+        self.assertEqual(json.loads(response.body), json.loads(missing_response.body))
+        self.assertFalse(getattr(missing_request.state, "audit_access_denied", False))
 
     async def test_not_found_response(self):
         request = MagicMock()

@@ -33,6 +33,8 @@ class NotificationRoute(APIRoute):
             except AuthenticationError:
                 raise
             except service.NotificationError as exc:
+                if exc.access_denied:
+                    request.state.audit_access_denied = True
                 status, code, message = exc.status, exc.code, exc.message
             except RequestValidationError as exc:
                 if any(error["type"] == "json_invalid" for error in exc.errors()):

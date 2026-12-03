@@ -18,13 +18,13 @@ from app.core.rate_limits import (
 )
 from app.database import models as _models  # noqa: F401 - register ORM metadata
 from app.database.session import check_database_connection, close_db, init_db
-from app.modules.audit.service import record_api_request
+from app.modules.audit.service import RequestAuditUnavailable, record_api_request
 from app.modules.documents.errors import (
     DocumentError,
     document_error_handler,
 )
 from app.modules.fhir.router import router as fhir_router
-from app.modules.fhir.service import FhirExportError
+from app.modules.fhir.service import FhirConcealedAccessDenied, FhirExportError
 from app.modules.identity.auth import AuthenticationError
 
 logger = logging.getLogger(__name__)
@@ -81,12 +81,24 @@ async def assign_request_id(request: Request, call_next):
     if response.status_code >= 400:
         response.headers["Cache-Control"] = "no-store"
     api_prefix = settings.api_v1_prefix.rstrip("/") + "/"
-    is_versioned_api_request = request.url.path.startswith(
-        api_prefix
-    ) and not request.url.path.endswith(("/health", "/health/database"))
+    is_versioned_api_request = request.url.path.startswith(api_prefix)
     is_fhir_export_request = request.url.path.startswith("/fhir/r4/")
-    if is_versioned_api_request or is_fhir_export_request:
-        await record_api_request(request, response)
+    is_health_api_request = request.url.path in {"/health", "/health/database"}
+    if is_versioned_api_request or is_fhir_export_request or is_health_api_request:
+        if not getattr(request.state, "api_request_audit_persisted", False):
+            try:
+                await record_api_request(request, response)
+            except RequestAuditUnavailable:
+                response = JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": "AUDIT_UNAVAILABLE",
+                        "message": "Request audit is temporarily unavailable.",
+                        "field_errors": {},
+                        "request_id": request_id,
+                    },
+                    headers={"X-Request-ID": request_id, "Cache-Control": "no-store"},
+                )
     return response
 
 
@@ -101,6 +113,8 @@ async def authentication_error_handler(request: Request, exc: AuthenticationErro
 
 @app.exception_handler(FhirExportError)
 async def fhir_export_error_handler(request: Request, exc: FhirExportError) -> JSONResponse:
+    if isinstance(exc, FhirConcealedAccessDenied):
+        request.state.audit_access_denied = True
     return JSONResponse(
         status_code=exc.status_code,
         content={

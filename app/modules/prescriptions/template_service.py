@@ -8,10 +8,10 @@ from app.modules.audit.service import append_event
 from app.modules.clinical_records.repository import current_roles, verified_doctor
 from app.modules.prescriptions import template_repository as repository
 from app.modules.prescriptions.enums import PrescriptionTemplateStatus
-from app.modules.prescriptions.schemas import PrescriptionItemInput
 from app.modules.prescriptions.service import confirmation_error
 from app.modules.prescriptions.template_schemas import (
     TemplateDetail,
+    TemplateItemInput,
     TemplatePage,
     TemplateRead,
 )
@@ -35,6 +35,9 @@ async def require_doctor(session, user, request):
 async def require_owned_template(session, user, request, template_id):
     template = await repository.lock_owned_template(session, template_id, user.id)
     if template is None:
+        owner_id = await repository.get_template_owner(session, template_id)
+        if owner_id is not None and owner_id != user.id:
+            request.state.audit_access_denied = True
         fail(request, 404, "RESOURCE_NOT_FOUND", "Template not found.")
     return template
 
@@ -64,11 +67,10 @@ async def build_read(session, template):
         created_at=template.created_at,
         updated_at=template.updated_at,
         items=[
-            PrescriptionItemInput(
+            TemplateItemInput(
                 **{
                     field: getattr(item, field)
-                    for field in PrescriptionItemInput.model_fields
-                    if field != "suggested_reminder_times"
+                    for field in TemplateItemInput.model_fields
                 }
             )
             for item in items

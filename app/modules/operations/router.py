@@ -116,7 +116,7 @@ async def get_activity(
     page_size: PageSize = 20,
 ):
     queries(request, {"page", "page_size"})
-    return await service.activity(db, actor, patient_id, page, page_size)
+    return await service.activity(db, actor, patient_id, page, page_size, request=request)
 
 
 @router.get("/admin/backups", response_model=BackupPage)

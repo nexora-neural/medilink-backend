@@ -18,6 +18,49 @@ class UploadFailureTests(IsolatedAsyncioTestCase):
     async def test_ambiguous_commit(self):
         await self.check_failure("commit")
 
+    async def test_rollback_and_storage_errors_do_not_leak_exception_details(self):
+        patient = uuid4()
+        actor = SimpleNamespace(id=patient, status="active")
+        db = AsyncMock()
+        db.add = Mock()
+        db.scalar.return_value = patient
+        db.flush.side_effect = RuntimeError("synthetic clinical payload sentinel")
+        db.rollback.side_effect = RuntimeError("database secret sentinel")
+        file = UploadFile(file=BytesIO(b"file"), filename="report.pdf")
+        with (
+            patch.object(service, "_has_role", new=AsyncMock(return_value=True)),
+            patch.object(service, "_audit", new=AsyncMock()),
+            patch.object(
+                service.storage, "save", new=AsyncMock(return_value=("a" * 32, 4, "b" * 64))
+            ),
+            patch.object(
+                service.storage,
+                "delete",
+                new=AsyncMock(side_effect=OSError("private patient file path sentinel")),
+            ),
+        ):
+            with self.assertLogs(service.logger, level="ERROR") as captured:
+                with self.assertRaisesRegex(RuntimeError, "synthetic clinical payload sentinel"):
+                    await service.upload_document(
+                        db,
+                        actor,
+                        file,
+                        "application/pdf",
+                        "report",
+                        "request",
+                        patient_id=patient,
+                    )
+
+        output = "\n".join(captured.output)
+        self.assertIn("Could not roll back failed document upload", output)
+        self.assertIn("Could not clean up failed private document upload", output)
+        for sensitive in (
+            "synthetic clinical payload sentinel",
+            "database secret sentinel",
+            "private patient file path sentinel",
+        ):
+            self.assertNotIn(sensitive, output)
+
     async def check_failure(self, failure_stage):
         patient = uuid4()
         actor = SimpleNamespace(id=patient, status="active")

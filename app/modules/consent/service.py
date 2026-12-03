@@ -25,6 +25,13 @@ from app.modules.identity.models import User
 from app.modules.profiles.doctor_qr.repository import find_active_doctor_by_reference
 
 
+class ConcealedGrantAccessDenied(HTTPException):
+    """A grant owned by another patient, hidden by the public 404 contract."""
+
+    def __init__(self):
+        super().__init__(status_code=404, detail="Access grant was not found.")
+
+
 async def require_patient(db: AsyncSession, actor: User) -> None:
     await require_role(db, actor, "patient")
     if not await repository.has_patient_profile(db, actor.id):
@@ -113,6 +120,10 @@ async def revoke_grant(
     await require_patient(db, actor)
     grant = await repository.lock_owned_grant(db, actor.id, grant_id)
     if grant is None:
+        existing = await db.get(AccessGrant, grant_id)
+        owner_id = getattr(existing, "patient_user_id", None)
+        if owner_id is not None and owner_id != actor.id:
+            raise ConcealedGrantAccessDenied()
         raise HTTPException(404, "Access grant was not found.")
 
     now = datetime.now(UTC)

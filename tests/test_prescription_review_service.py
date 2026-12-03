@@ -157,6 +157,7 @@ class PrescriptionReviewServiceTests(IsolatedAsyncioTestCase):
             await self.review()
 
         self.assertEqual(raised.exception.status_code, 404)
+        self.assertTrue(self.request.state.audit_access_denied)
         self.replay.assert_not_awaited()
         self.session.add.assert_not_called()
         self.session.rollback.assert_awaited_once()

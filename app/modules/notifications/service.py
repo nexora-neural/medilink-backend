@@ -7,14 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.audit.service import append_event
 from app.modules.identity.models import User
 from app.modules.notifications import repository
+from app.modules.notifications.models import Notification
 from app.modules.notifications.schemas import NotificationsRead, NotificationsReadPage
 
 
 class NotificationError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, *, access_denied: bool = False):
         self.status = status
         self.code = code
         self.message = message
+        self.access_denied = access_denied
         super().__init__(message)
 
 
@@ -51,10 +53,13 @@ async def mark_notification_read(
         changed_id = await repository.mark_unread_owned(session, actor.id, notification_id)
         notification = await repository.get_owned(session, actor.id, notification_id)
         if notification is None:
+            existing = await session.get(Notification, notification_id)
+            owner_id = getattr(existing, "user_id", None)
             raise NotificationError(
                 404,
                 "RESOURCE_NOT_FOUND",
                 "Notification was not found.",
+                access_denied=owner_id is not None and owner_id != actor.id,
             )
 
         if changed_id is not None:
