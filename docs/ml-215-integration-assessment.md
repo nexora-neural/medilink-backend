@@ -17,7 +17,7 @@ The request-aware SQLAlchemy session now adds a low-detail `api.request` event t
 
 Audit metadata is limited to method, internal route template, status, actor identifiers, outcome, and request ID. Request bodies, query values, credentials, headers, and clinical contents are not copied into audit metadata. Audit append checks request ID before a retry so an ambiguous commit does not create a duplicate request event when the original event is already visible.
 
-The local changes also add concealed-denial evidence in selected clinical, prescription, document, FHIR, template, and worker paths; update the audit event documentation and reference OpenAPI; add the 137-operation security inventory; and add request, client, worker, and hidden-denial regression coverage.
+The local changes also add concealed-denial evidence in selected clinical, prescription, document, FHIR, template, and worker paths; update the audit event documentation and reference OpenAPI; add the 137-operation security inventory; and add request, client, worker, hidden-denial, upload-reconciliation, and request-session architecture regression coverage.
 
 During integrated verification, the ML-172 template response builder was found returning a prescription-input schema where a template-item schema is required. That produced a 500 on create. The local builder now serializes with `TemplateItemInput`; the dedicated ML-172 verifier passes after the fix.
 
@@ -61,7 +61,7 @@ On 2026-12-04, the task-specific suites were rerun against the current working t
 - Audit, document privacy, prescription review, and verification unit/regression checks: **55 passed, 11 subtests passed**.
 - ML-48 verification-admin PostgreSQL checks: **13 passed**.
 
-Fresh PostgreSQL 17 databases were migrated from empty to `ml176_merge_evidence_heads` for the primary audit run, the two ML-170 test databases, the ML-172 test database, and the ML-192 source database. The ML-192 restore target was intentionally left empty for the restore flow. The local Alembic graph has one head and no ML-215 migration was needed. A Ruff and `compileall` pass covered all 49 modified Python files; staged and unstaged diff checks passed. Repository-wide Ruff still reports 15 findings in untouched files.
+Fresh PostgreSQL 17 databases were migrated from empty to `ml176_merge_evidence_heads` for the primary audit run, the two ML-170 test databases, the ML-172 test database, and the ML-192 source database. The ML-192 restore target was intentionally left empty for the restore flow. The local Alembic graph has one head and no ML-215 migration was needed. An earlier Ruff and `compileall` pass covered 49 changed Python files; the later request-session coverage test and changed request-audit test were checked with Ruff and `compileall` separately. `git diff --check` passed. Repository-wide Ruff still reports 15 findings in untouched files.
 
 The ML-192 integration harness requires a Unix socket path under `/private/tmp`; a temporary local socket forwarder connected it to the disposable PostgreSQL container. The test passed, and the forwarder was stopped and removed afterward. All ML-215 disposable databases and their container were removed after verification. The unrelated `ml175-e2e-db` container was left running and untouched. Test identities, records, and documents were synthetic only.
 
