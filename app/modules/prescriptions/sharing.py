@@ -285,15 +285,27 @@ async def operate(db, actor, request, share_id, action, payload=None):
     return result
 
 
-async def listing(db, actor, request, page, page_size):
-    await actor_check(db, actor, request, "patient")
-    total = await db.scalar(
-        select(func.count()).select_from(Share).where(Share.patient_user_id == actor.id)
-    )
+async def listing(db, actor, request, page, page_size, *, pharmacist=False):
+    await actor_check(db, actor, request, "pharmacist" if pharmacist else "patient")
+    scope = [Share.patient_user_id == actor.id]
+    if pharmacist:
+        pharmacies = (
+            select(OrganizationMembership.organization_id)
+            .join(Organization)
+            .where(
+                OrganizationMembership.user_id == actor.id,
+                OrganizationMembership.role == "pharmacist",
+                OrganizationMembership.status == "approved",
+                Organization.status == "active",
+                Organization.type == "pharmacy",
+            )
+        )
+        scope = [Share.claimed_by == actor.id, Share.claimed_organization_id.in_(pharmacies)]
+    total = await db.scalar(select(func.count()).select_from(Share).where(*scope))
     shares = (
         await db.scalars(
             select(Share)
-            .where(Share.patient_user_id == actor.id)
+            .where(*scope)
             .order_by(Share.created_at.desc(), Share.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
