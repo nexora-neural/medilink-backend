@@ -18,3 +18,4 @@ pypdf==7.0.0
 starlette
 httpx
 tzdata>=2026.6
+celery[redis]>=5.6,<6

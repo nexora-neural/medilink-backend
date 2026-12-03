@@ -285,6 +285,48 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_restart_skips_old_doses_and_expired_snoozes(self):
+        schedule_id = await self.create_schedule()
+        schedule = await self.db.get(MedicationSchedule, schedule_id)
+        schedule.confirmed_at = self.now - timedelta(days=1)
+        stale = await self.add_occurrence(
+            schedule_id, self.now - timedelta(hours=2), status="upcoming"
+        )
+        stale_snooze = await self.add_occurrence(
+            schedule_id,
+            self.now - timedelta(hours=3),
+            snoozed_until=self.now - timedelta(hours=1),
+        )
+        fresh = await self.add_occurrence(schedule_id, self.now - timedelta(minutes=1))
+        await self.db.commit()
+
+        for _ in range(2):
+            await process_active_schedules(self.db, now=self.now)
+            await self.db.commit()
+
+        ids = list(
+            await self.db.scalars(
+                select(Notification.related_id).where(
+                    Notification.related_id.in_([stale.id, stale_snooze.id, fresh.id])
+                )
+            )
+        )
+        self.assertEqual(ids, [fresh.id])
+        self.assertEqual(stale.status, DoseStatus.UNREPORTED)
+
+    async def test_worker_rechecks_cancelled_parent_even_for_an_active_schedule(self):
+        schedule_id = await self.create_schedule()
+        schedule = await self.db.get(MedicationSchedule, schedule_id)
+        schedule.confirmed_at = self.now - timedelta(days=1)
+        due = await self.add_occurrence(schedule_id, self.now - timedelta(minutes=1))
+        self.prescription.status = "cancelled"
+        await self.db.commit()
+
+        await process_active_schedules(self.db, now=self.now)
+        self.assertIsNone(
+            await self.db.scalar(select(Notification.id).where(Notification.related_id == due.id))
+        )
+
     async def test_batch_rotation_processes_every_schedule(self):
         schedule_id = await self.create_schedule()
         first = await self.db.get(MedicationSchedule, schedule_id)

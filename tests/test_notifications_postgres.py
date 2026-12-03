@@ -267,7 +267,7 @@ class NotificationsPostgresTests(IsolatedAsyncioTestCase):
 
         first_occurrence = DoseOccurrence(
             schedule_id=schedule.id,
-            scheduled_for=now - timedelta(minutes=30),
+            scheduled_for=now - timedelta(minutes=10),
             status=DoseStatus.UNREPORTED,
         )
         self.db.add(first_occurrence)
@@ -287,7 +287,7 @@ class NotificationsPostgresTests(IsolatedAsyncioTestCase):
 
         second_occurrence = DoseOccurrence(
             schedule_id=schedule.id,
-            scheduled_for=now - timedelta(minutes=20),
+            scheduled_for=now - timedelta(minutes=5),
             status=DoseStatus.UNREPORTED,
         )
         self.db.add(second_occurrence)

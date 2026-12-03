@@ -31,9 +31,7 @@ and corrections.
 
 Run the worker as a separate backend process:
 
-```sh
-python -m app.workers.dose_occurrences
-```
+Use the [reminder worker setup](../reminder-workers.md) for recurring generation and delivery.
 
 Each pass locks a bounded batch of active schedules with `SKIP LOCKED`, generates
 fixed local-time occurrences through the next 24 hours, and advances the schedule's
@@ -57,7 +55,8 @@ reminder; a later pass does not send the original as well.
 
 The worker skips nonexistent wall-clock times on daylight-saving transitions and
 uses the earlier offset for ambiguous local times. It does not send reminders for
-paused, terminal or course-expired schedules. Resume starts generation at the
+paused, terminal or course-expired schedules, or schedules on inactive prescriptions.
+Reminders older than 15 minutes are skipped while occurrence history still catches up. Resume starts generation at the
 resume instant and does not backfill occurrences or initial reminders for doses
 missed while paused. Stopping/replacing a schedule first marks elapsed unanswered
 occurrences `unreported`, then cancels only future unanswered occurrences and
