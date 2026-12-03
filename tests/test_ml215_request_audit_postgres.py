@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import tempfile
 from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -23,7 +24,9 @@ from app.database.session import RequestAuditAsyncSession, RequestAuditSyncSessi
 from app.main import app
 from app.modules.audit.models import AuditEvent
 from app.modules.consent.models import AccessGrant
+from app.modules.documents import storage as document_storage
 from app.modules.documents.models import Document
+from app.modules.documents.reconcile import MIN_AGE_SECONDS, inventory, quarantine
 from app.modules.identity.auth import get_current_user, get_verified_identity
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import (
@@ -249,6 +252,164 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                 del app.state.audit_session_factory
             else:
                 app.state.audit_session_factory = previous
+
+    async def test_document_upload_audit_transaction_and_filesystem_reconciliation(self):
+        async with self.sessions() as session:
+            role = await session.scalar(select(Role).where(Role.code == "patient"))
+            if role is None:
+                role = Role(code="patient", label="patient")
+                session.add(role)
+                await session.flush()
+            session.add(UserRole(user_id=self.actor_id, role_id=role.id))
+            session.add(
+                PatientProfile(
+                    user_id=self.actor_id,
+                    date_of_birth=date(1990, 1, 1),
+                    sex="female",
+                )
+            )
+            await session.commit()
+
+        async def database(request: Request):
+            async with self.sessions() as session:
+                session.info["api_request"] = request
+                yield session
+
+        async def actor(request: Request, session=Depends(get_session)):
+            request.state.audit_actor_user_id = self.actor_id
+            return await session.get(User, self.actor_id)
+
+        previous_factory = getattr(app.state, "audit_session_factory", None)
+        app.state.audit_session_factory = self.sessions
+        def restore_audit_factory():
+            if previous_factory is None:
+                if hasattr(app.state, "audit_session_factory"):
+                    del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous_factory
+
+        self.addCleanup(restore_audit_factory)
+        with tempfile.TemporaryDirectory(prefix="ml215-private-upload-") as directory:
+            root = Path(directory)
+            client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+            self.addAsyncCleanup(client.aclose)
+            with (
+                patch.object(document_storage, "_root", return_value=root),
+                patch.dict(
+                    app.dependency_overrides,
+                    {
+                        get_session: database,
+                        get_current_user: actor,
+                        require_upload_rate_limit: lambda: None,
+                    },
+                ),
+            ):
+                pdf = PdfWriter()
+                pdf.add_blank_page(width=72, height=72)
+                stream = BytesIO()
+                pdf.write(stream)
+                pdf_bytes = stream.getvalue()
+
+                successful = await client.post(
+                    f"/api/v1/patients/{self.actor_id}/documents",
+                    data={"document_type": "prescription"},
+                    files={"file": ("synthetic.pdf", pdf_bytes, "application/pdf")},
+                )
+                self.assertEqual(successful.status_code, 201, successful.text)
+                successful_id = successful.headers["x-request-id"]
+                async with self.sessions() as session:
+                    successful_document = await session.get(Document, successful.json()["id"])
+                    successful_request = await session.scalar(
+                        select(AuditEvent).where(
+                            AuditEvent.request_id == successful_id,
+                            AuditEvent.action == "api.request",
+                        )
+                    )
+                    successful_business = await session.scalar(
+                        select(AuditEvent).where(
+                            AuditEvent.request_id == successful_id,
+                            AuditEvent.action == "document.upload",
+                        )
+                    )
+                self.assertIsNotNone(successful_document)
+                self.assertIsNotNone(successful_request)
+                self.assertIsNotNone(successful_business)
+                self.assertEqual(successful_request.actor_user_id, self.actor_id)
+                self.assertEqual(successful_request.outcome, "success")
+                self.assertEqual(successful_request.metadata_["status_code"], 201)
+                self.assertEqual(successful_business.target_id, successful_document.id)
+                stored_file = document_storage.get_download_path(
+                    successful_document.storage_key
+                )
+                self.assertEqual(stored_file.read_bytes(), pdf_bytes)
+
+                def fail_transaction_with_request_audit(session):
+                    if session.info.get("api_request_audit_pending") is not None:
+                        raise RuntimeError("synthetic request-audit commit failure")
+
+                sqlalchemy_event.listen(
+                    RequestAuditSyncSession,
+                    "before_commit",
+                    fail_transaction_with_request_audit,
+                )
+                try:
+                    failed = await client.post(
+                        f"/api/v1/patients/{self.actor_id}/documents",
+                        data={"document_type": "prescription"},
+                        files={"file": ("synthetic-failed.pdf", pdf_bytes, "application/pdf")},
+                    )
+                finally:
+                    sqlalchemy_event.remove(
+                        RequestAuditSyncSession,
+                        "before_commit",
+                        fail_transaction_with_request_audit,
+                    )
+
+                self.assertEqual(failed.status_code, 500, failed.text)
+                failed_id = failed.headers["x-request-id"]
+                async with self.sessions() as session:
+                    failed_request = await session.scalar(
+                        select(AuditEvent).where(
+                            AuditEvent.request_id == failed_id,
+                            AuditEvent.action == "api.request",
+                        )
+                    )
+                    failed_business = await session.scalar(
+                        select(AuditEvent).where(
+                            AuditEvent.request_id == failed_id,
+                            AuditEvent.action == "document.upload",
+                        )
+                    )
+                    documents = (
+                        await session.scalars(
+                            select(Document).where(Document.patient_user_id == self.actor_id)
+                        )
+                    ).all()
+                    references = {item.storage_key: str(item.id) for item in documents}
+                self.assertIsNotNone(failed_request)
+                self.assertEqual(failed_request.outcome, "failed")
+                self.assertEqual(failed_request.metadata_["status_code"], 500)
+                self.assertIsNone(failed_business)
+                self.assertEqual(len(documents), 1)
+
+                orphan_files = [
+                    item for item in root.iterdir()
+                    if item.is_file() and item.name not in references
+                ]
+                self.assertEqual(len(orphan_files), 1)
+                old_time = datetime.now(UTC).timestamp() - MIN_AGE_SECONDS - 5
+                os.utime(orphan_files[0], (old_time, old_time))
+                orphans, missing = inventory(root, references, datetime.now(UTC).timestamp())
+                self.assertEqual(orphans, [orphan_files[0].name])
+                self.assertEqual(missing, [])
+                quarantine(root, orphans)
+                self.assertEqual(
+                    (root / ".quarantine" / orphan_files[0].name).read_bytes(), pdf_bytes
+                )
+                self.assertEqual(
+                    inventory(root, references, datetime.now(UTC).timestamp()),
+                    ([], []),
+                )
 
     async def test_profile_qr_adherence_and_admin_routes_have_actor_audit(self):
         patient_id, doctor_id, admin_id = uuid4(), uuid4(), uuid4()
