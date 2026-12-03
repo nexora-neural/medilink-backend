@@ -79,6 +79,7 @@ class DispenseHistory(ContractModel):
     organization_id: UUID
     dispensed_at: datetime
     reversal_of_id: UUID | None = None
+    reason: str | None = None
     items: list[DispensingItemsRead]
 
 

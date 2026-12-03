@@ -21714,6 +21714,11 @@
             "format": "uuid",
             "nullable": true
           },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Saved reversal reason. Null for original dispensing events."
+          },
           "items": {
             "type": "array",
             "items": {

@@ -1604,6 +1604,7 @@ This response schema extends `IntegrationAdminSubmissionRead` with the idempoten
 | `organization_id` | string (uuid) | Yes |
 | `dispensed_at` | string (date-time) | Yes |
 | `reversal_of_id` | string (uuid); nullable | No |
+| `reason` | string; nullable | No |
 | `items` | array<DispensingItemsRead> | Yes |
 
 ### LabRequestInput

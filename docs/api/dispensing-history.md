@@ -47,10 +47,11 @@ reversal using a fresh key returns 409 INVALID_STATE. Expired/revoked shares and
 terminal prescription states do not prevent correcting an existing own event.
 Replacement dispensing always requires a current confirmed share and active order.
 
-Own history reveals only event/prescription references, organization, timestamp,
-reversal linkage and quantities. It never loads new medicine or patient details
-after expiry. Patient/doctor history includes retained event fields, notes and
-reasons through explicit response models. Inaccessible patient history is 404.
+Own history includes event/prescription references, organization, timestamp,
+reversal linkage, reversal reason and quantities. Dispensing entries have a null
+reason. The read never loads medicine or patient details and omits dispensing
+notes. Patient/doctor history includes retained event fields, notes and reasons
+through explicit response models. Inaccessible patient history is 404.
 Private responses use no-store caching; internal request keys are never returned.
 
 Event, items, business audit and persisted idempotency response commit together.
