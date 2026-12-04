@@ -66,6 +66,105 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
             )
             await session.commit()
 
+    async def test_preflight_persists_request_audit(self):
+        previous = getattr(app.state, "audit_session_factory", None)
+        app.state.audit_session_factory = self.sessions
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.options(
+                    "/api/v1/patients/synthetic/vaccinations",
+                    headers={
+                        "Origin": "http://localhost:4200",
+                        "Access-Control-Request-Method": "POST",
+                    },
+                )
+            self.assertEqual(response.status_code, 200)
+            async with self.sessions() as session:
+                event = await session.scalar(
+                    select(AuditEvent).where(
+                        AuditEvent.request_id == response.headers["x-request-id"],
+                        AuditEvent.action == "api.request",
+                    )
+                )
+                self.assertIsNotNone(event)
+                self.assertEqual(event.outcome, "success")
+                self.assertEqual(event.metadata_["method"], "OPTIONS")
+        finally:
+            if previous is None:
+                del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous
+
+    async def test_vaccination_wrong_organization_persists_denied(self):
+        original = SimpleNamespace(
+            patient_user_id=uuid4(),
+            recorded_by=self.actor_id,
+            source="doctor",
+            organization_id=uuid4(),
+        )
+
+        async def database():
+            async with self.sessions() as session:
+                yield session
+
+        async def identity():
+            return {"uid": self.actor_uid}
+
+        async def allow_rate_limit():
+            return None
+
+        previous = getattr(app.state, "audit_session_factory", None)
+        app.state.audit_session_factory = self.sessions
+        try:
+            with (
+                patch.dict(
+                    app.dependency_overrides,
+                    {
+                        get_session: database,
+                        get_verified_identity: identity,
+                        require_authenticated_rate_limit: allow_rate_limit,
+                    },
+                ),
+                patch(
+                    "app.modules.vaccinations.service.repository.lock_vaccination",
+                    new=AsyncMock(return_value=original),
+                ),
+                patch(
+                    "app.modules.vaccinations.service._access",
+                    new=AsyncMock(return_value=("doctor", uuid4())),
+                ),
+            ):
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post(
+                        f"/api/v1/vaccinations/{uuid4()}/versions",
+                        headers={"Idempotency-Key": "synthetic-key-123"},
+                        json={
+                            "consultation_id": str(uuid4()),
+                            "vaccine_name": "Synthetic",
+                            "administered_on": "2026-01-10",
+                            "reason": "Correction",
+                        },
+                    )
+            self.assertEqual(response.status_code, 404, response.text)
+            async with self.sessions() as session:
+                event = await session.scalar(
+                    select(AuditEvent).where(
+                        AuditEvent.request_id == response.headers["x-request-id"],
+                        AuditEvent.action == "api.request",
+                    )
+                )
+                self.assertIsNotNone(event)
+                self.assertEqual(event.outcome, "denied")
+        finally:
+            if previous is None:
+                del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous
+
     async def test_api_and_health_routes_are_audited(self):
         previous = getattr(app.state, "audit_session_factory", None)
         app.state.audit_session_factory = self.sessions
@@ -109,13 +208,9 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
             for name in ("api_health", "process_health", "database_health"):
                 self.assertIsNotNone(events[name], name)
                 self.assertEqual(events[name].outcome, "success", name)
-            self.assertEqual(
-                events["api_health"].metadata_["route"], "/health/database"
-            )
+            self.assertEqual(events["api_health"].metadata_["route"], "/health/database")
             self.assertEqual(events["process_health"].metadata_["route"], "/health")
-            self.assertEqual(
-                events["database_health"].metadata_["route"], "/health/database"
-            )
+            self.assertEqual(events["database_health"].metadata_["route"], "/health/database")
         finally:
             if previous is None:
                 del app.state.audit_session_factory
@@ -230,7 +325,6 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                 del app.state.audit_session_factory
             else:
                 app.state.audit_session_factory = previous
-
 
     async def test_hidden_and_missing_document_have_same_response_but_distinct_audit(self):
         owner_id, document_id = uuid4(), uuid4()
@@ -392,6 +486,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
 
         previous_factory = getattr(app.state, "audit_session_factory", None)
         app.state.audit_session_factory = self.sessions
+
         def restore_audit_factory():
             if previous_factory is None:
                 if hasattr(app.state, "audit_session_factory"):
@@ -449,9 +544,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                 self.assertEqual(successful_request.outcome, "success")
                 self.assertEqual(successful_request.metadata_["status_code"], 201)
                 self.assertEqual(successful_business.target_id, successful_document.id)
-                stored_file = document_storage.get_download_path(
-                    successful_document.storage_key
-                )
+                stored_file = document_storage.get_download_path(successful_document.storage_key)
                 self.assertEqual(stored_file.read_bytes(), pdf_bytes)
 
                 def fail_transaction_with_request_audit(session):
@@ -504,7 +597,8 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                 self.assertEqual(len(documents), 1)
 
                 orphan_files = [
-                    item for item in root.iterdir()
+                    item
+                    for item in root.iterdir()
                     if item.is_file() and item.name not in references
                 ]
                 self.assertEqual(len(orphan_files), 1)
@@ -524,9 +618,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
 
     async def test_profile_qr_adherence_and_admin_routes_have_actor_audit(self):
         patient_id, doctor_id, admin_id = uuid4(), uuid4(), uuid4()
-        patient_uid, doctor_uid, admin_uid = (
-            f"ml215-{uuid4()}" for _ in range(3)
-        )
+        patient_uid, doctor_uid, admin_uid = (f"ml215-{uuid4()}" for _ in range(3))
         doctor_reference = f"ml215-{uuid4()}"
         organization_id, membership_id = uuid4(), uuid4()
         async with self.sessions() as session:
@@ -809,9 +901,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     self.assertIsNotNone(event, response.request.url.path)
                     self.assertEqual(event.actor_user_id, actor_id)
                     self.assertEqual(event.outcome, outcome)
-                    self.assertEqual(
-                        event.metadata_["status_code"], response.status_code
-                    )
+                    self.assertEqual(event.metadata_["status_code"], response.status_code)
                 decision_event = await session.scalar(
                     select(AuditEvent).where(
                         AuditEvent.request_id == decision.headers["x-request-id"],
@@ -948,9 +1038,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                 return await session.get(User, current["id"])
 
         def identity():
-            return {
-                "uid": patient_uid if current["id"] == patient_id else doctor_uid
-            }
+            return {"uid": patient_uid if current["id"] == patient_id else doctor_uid}
 
         previous = getattr(app.state, "audit_session_factory", None)
         app.state.audit_session_factory = self.sessions
@@ -978,6 +1066,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                         "duration_hours": 24,
                         "allow_consultation": True,
                     }
+
                     def fail_request_audit_commit(session):
                         if session.info.get("api_request") is not None:
                             raise RuntimeError("synthetic audit-store outage")
@@ -1016,8 +1105,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                         self.assertIsNone(
                             await session.scalar(
                                 select(AuditEvent).where(
-                                    AuditEvent.request_id
-                                    == failed_grant.headers["x-request-id"],
+                                    AuditEvent.request_id == failed_grant.headers["x-request-id"],
                                     AuditEvent.action == "api.request",
                                 )
                             )
@@ -1089,15 +1177,13 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     async with self.sessions() as session:
                         request_event = await session.scalar(
                             select(AuditEvent).where(
-                                AuditEvent.request_id
-                                == vaccination.headers["x-request-id"],
+                                AuditEvent.request_id == vaccination.headers["x-request-id"],
                                 AuditEvent.action == "api.request",
                             )
                         )
                         business_event = await session.scalar(
                             select(AuditEvent).where(
-                                AuditEvent.request_id
-                                == vaccination.headers["x-request-id"],
+                                AuditEvent.request_id == vaccination.headers["x-request-id"],
                                 AuditEvent.action == "vaccination.created",
                             )
                         )
@@ -1120,22 +1206,18 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     async with self.sessions() as session:
                         request_event = await session.scalar(
                             select(AuditEvent).where(
-                                AuditEvent.request_id
-                                == versioned.headers["x-request-id"],
+                                AuditEvent.request_id == versioned.headers["x-request-id"],
                                 AuditEvent.action == "api.request",
                             )
                         )
                         business_event = await session.scalar(
                             select(AuditEvent).where(
-                                AuditEvent.request_id
-                                == versioned.headers["x-request-id"],
+                                AuditEvent.request_id == versioned.headers["x-request-id"],
                                 AuditEvent.action == "vaccination.corrected",
                             )
                         )
                         original = await session.get(Vaccination, vaccination_id)
-                        replacement = await session.get(
-                            Vaccination, versioned.json()["id"]
-                        )
+                        replacement = await session.get(Vaccination, versioned.json()["id"])
                     self.assertIsNotNone(request_event)
                     self.assertEqual(request_event.actor_user_id, doctor_id)
                     self.assertEqual(request_event.outcome, "success")
@@ -1145,9 +1227,7 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
 
                     def fail_vaccination_audit_commit(session):
                         request = session.info.get("api_request")
-                        if request is not None and request.url.path.endswith(
-                            "/vaccinations"
-                        ):
+                        if request is not None and request.url.path.endswith("/vaccinations"):
                             raise RuntimeError("synthetic vaccination audit outage")
 
                     sqlalchemy_event.listen(
@@ -1173,14 +1253,12 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     async with self.sessions() as session:
                         failed_row = await session.scalar(
                             select(Vaccination).where(
-                                Vaccination.vaccine_name
-                                == "Synthetic failed vaccination"
+                                Vaccination.vaccine_name == "Synthetic failed vaccination"
                             )
                         )
                         request_event = await session.scalar(
                             select(AuditEvent).where(
-                                AuditEvent.request_id
-                                == failed_vaccination.headers["x-request-id"],
+                                AuditEvent.request_id == failed_vaccination.headers["x-request-id"],
                                 AuditEvent.action == "api.request",
                             )
                         )
@@ -1376,8 +1454,7 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
             writes_that_succeeded = [
                 (method, route, response.status_code)
                 for method, route, _, response in responses
-                if method in {"POST", "PUT", "PATCH", "DELETE"}
-                and response.status_code < 400
+                if method in {"POST", "PUT", "PATCH", "DELETE"} and response.status_code < 400
             ]
             self.assertEqual(
                 writes_that_succeeded,
@@ -1406,21 +1483,13 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
                         (method, route, response.status_code, event.metadata_),
                     )
                     expected_route = (
-                        route.removeprefix("/api/v1")
-                        if route.startswith("/api/v1/")
-                        else route
+                        route.removeprefix("/api/v1") if route.startswith("/api/v1/") else route
                     )
                     self.assertEqual(event.metadata_["route"], expected_route)
                     schemes = {
-                        scheme
-                        for requirement in spec.get("security", [])
-                        for scheme in requirement
+                        scheme for requirement in spec.get("security", []) for scheme in requirement
                     }
-                    expected_actor = (
-                        actor_id
-                        if "FirebaseBearer" in schemes
-                        else None
-                    )
+                    expected_actor = actor_id if "FirebaseBearer" in schemes else None
                     self.assertEqual(event.actor_user_id, expected_actor, (method, route))
                     self.assertIsNone(event.actor_client_id)
                     self.assertIsNotNone(event.created_at)
@@ -1441,9 +1510,7 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
                         self.assertIsNotNone(support_event)
                         self.assertEqual(support_event.actor_user_id, actor_id)
                         self.assertEqual(support_event.outcome, "denied")
-                    self.assertNotIn(
-                        "synthetic-route-sweep-token", str(event.metadata_)
-                    )
+                    self.assertNotIn("synthetic-route-sweep-token", str(event.metadata_))
                 self.assertEqual(len(observed), len(operations))
                 after_counts = {
                     table.name: await session.scalar(select(func.count()).select_from(table))
@@ -1517,9 +1584,7 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     self.assertIsNone(event.actor_user_id)
                     self.assertIsNone(event.actor_client_id)
                     expected_route = (
-                        route.removeprefix("/api/v1")
-                        if route.startswith("/api/v1/")
-                        else route
+                        route.removeprefix("/api/v1") if route.startswith("/api/v1/") else route
                     )
                     self.assertEqual(
                         event.metadata_,

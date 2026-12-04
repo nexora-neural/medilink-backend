@@ -70,6 +70,28 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
             reason="Incorrect date",
         )
 
+    async def test_original_doctor_in_other_organization_is_concealed_denial(self):
+        self.original.recorded_by = self.doctor
+        self.original.source = "doctor"
+        self.original.organization_id = uuid4()
+        with (
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(service, "_access", AsyncMock(return_value=("doctor", uuid4()))),
+        ):
+            with self.assertRaises(service.ConcealedVaccinationNotFound) as raised:
+                await service.create_version(
+                    object(),
+                    self.doctor_actor,
+                    self.record_id,
+                    self.version_body(),
+                    "vaccination-key-001",
+                    self.request_id,
+                    {},
+                )
+        self.assertEqual(raised.exception.status_code, 404)
+
     async def test_patient_correction_preserves_original_consultation(self):
         insert = AsyncMock(return_value=self.response_row)
         mark = AsyncMock()

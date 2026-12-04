@@ -288,7 +288,7 @@ async def create_version(
         )
 
     if source == "doctor" and organization_id != original.organization_id:
-        _missing()
+        _concealed_missing()
 
     scope = _scope(actor, record_id, idempotency_key)
     digest = request_digest(request_json)
