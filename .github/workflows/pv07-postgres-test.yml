@@ -34,6 +34,7 @@ jobs:
       DB_USER: postgres
       DB_PASSWORD: postgres
       ML48_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/medilink_test
+      ML102_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/medilink_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,4 +52,7 @@ jobs:
       - name: Apply database migrations
         run: python -m alembic upgrade head
       - name: Run verification PostgreSQL integration tests
-        run: python -m unittest tests.test_verification_admin_postgres -v
+        run: >-
+          python -m unittest
+          tests.test_verification_admin_postgres
+          tests.test_measurement_history_postgres -v
