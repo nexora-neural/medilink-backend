@@ -184,3 +184,53 @@ class MeasurementHistoryPostgresTests(IsolatedAsyncioTestCase):
             response = await self.client.get(self.base + "/history")
             self.assertEqual(response.status_code, 404, response.text)
             self.assertNotIn("items", response.json())
+
+    async def test_trend_list_persistence_units_and_grant_revocation(self):
+        """ML-142: the actual chart endpoint uses saved active readings and current consent."""
+        readings = [
+            {"type": "weight", "value": 60, "unit": "kg"},
+            {"type": "weight", "value": 140, "unit": "lb"},
+            {"type": "blood_pressure", "value": 120, "secondary_value": 80, "unit": "mmHg"},
+            {"type": "blood_glucose", "value": 95, "unit": "mg/dL"},
+            {"type": "blood_glucose", "value": 5.4, "unit": "mmol/L"},
+        ]
+        saved = []
+        for index, reading in enumerate(readings):
+            response = await self.client.post(self.base, json={
+                **reading, "measured_at": f"2025-01-0{index + 1}T04:00:00Z",
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            saved.append(response.json())
+
+        for kind in ("weight", "blood_pressure", "blood_glucose"):
+            expected = [item for item in saved if item["type"] == kind][::-1]
+            for page in range(1, len(expected) + 1):
+                response = await self.client.get(self.base, params={
+                    "type": kind, "page": page, "page_size": 1,
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.json()["items"], [expected[page - 1]])
+                self.assertEqual(response.json()["total"], len(expected))
+
+        self.actor = self.other
+        denied = await self.client.get(self.base, params={"type": "weight"})
+        self.assertEqual(denied.status_code, 404, denied.text)
+        self.assertNotIn("items", denied.json())
+        self.actor = self.doctor
+        denied = await self.client.get(self.base, params={"type": "weight"})
+        self.assertEqual(denied.status_code, 404, denied.text)
+        await self.grant_doctor()
+        allowed = await self.client.get(self.base, params={"type": "weight"})
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertEqual(allowed.json()["items"], saved[:2][::-1])
+        grant = await self.session.scalar(select(AccessGrant).where(
+            AccessGrant.patient_user_id == self.patient.id,
+            AccessGrant.professional_user_id == self.doctor.id,
+        ))
+        grant.status = "revoked"
+        grant.revoked_at = datetime.now(UTC)
+        await self.session.commit()
+        denied = await self.client.get(self.base, params={"type": "weight"})
+        self.assertEqual(denied.status_code, 404, denied.text)
+        self.assertNotIn("items", denied.json())
