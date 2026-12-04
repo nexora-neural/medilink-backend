@@ -317,6 +317,7 @@ class DispensingPostgresTests(ml154_fixtures.LifecycleFixture):
                 "organization_id",
                 "dispensed_at",
                 "reversal_of_id",
+                "reason",
                 "items",
             },
         )
@@ -324,6 +325,15 @@ class DispensingPostgresTests(ml154_fixtures.LifecycleFixture):
         self.assertEqual((await self.save()).status_code, 403)
         reverse = await self.reversal(original.json()["event"]["id"])
         self.assertEqual(reverse.status_code, 201, reverse.text)
+        history = await self.client.get("/api/v1/me/dispensing-events")
+        self.assertEqual(history.status_code, 200, history.text)
+        by_id = {event["id"]: event for event in history.json()["items"]}
+        original_id = original.json()["event"]["id"]
+        persisted_reversal = by_id[reverse.json()["event"]["id"]]
+        self.assertEqual(persisted_reversal["reversal_of_id"], original_id)
+        self.assertEqual(persisted_reversal["reason"], "Synthetic correction")
+        self.assertIsNone(by_id[original_id]["reason"])
+        self.assertNotIn("notes", persisted_reversal)
         self.assertEqual((await self.save(key="ml169-after-expiry")).status_code, 403)
 
     async def test_patient_and_doctor_history_permission_pagination(self):

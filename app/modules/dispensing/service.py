@@ -224,6 +224,7 @@ async def own_history(db, actor, request, page, page_size):
             organization_id=event.organization_id,
             dispensed_at=event.dispensed_at,
             reversal_of_id=event.reversal_of_id,
+            reason=event.reason if event.reversal_of_id else None,
             items=await repo.event_items(db, event.id),
         )
         for event in events
