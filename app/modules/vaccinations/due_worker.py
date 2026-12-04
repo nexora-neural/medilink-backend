@@ -1,11 +1,11 @@
 """In-app notifications for explicitly recorded vaccination due dates."""
 
-from datetime import datetime
+from datetime import date
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Text, cast, func, literal, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.identity.models import User
 from app.modules.notifications.models import Notification
@@ -15,20 +15,32 @@ from app.modules.vaccinations.models import Vaccination, VaccinationStatus
 DUE_DATE_ZONE = ZoneInfo("Asia/Colombo")
 
 
-async def process_due_vaccinations(
-    session: AsyncSession, *, now: datetime | None = None, batch_size: int = 100
+async def drain_due_vaccinations(
+    sessions: async_sessionmaker[AsyncSession], *, batch_size: int = 100
+) -> None:
+    """Finish the due day selected by the first batch, even across midnight."""
+    due_on = None
+    while True:
+        async with sessions.begin() as session:
+            if due_on is None:
+                now = await session.scalar(select(func.clock_timestamp()))
+                due_on = now.astimezone(DUE_DATE_ZONE).date()
+            selected = await process_due_vaccination_batch(
+                session, due_on=due_on, batch_size=batch_size
+            )
+        if selected < batch_size:
+            return
+
+
+async def process_due_vaccination_batch(
+    session: AsyncSession, *, due_on: date, batch_size: int = 100
 ) -> int:
-    """Queue today's known due dates in the caller's transaction."""
-    if now is None:
-        now = await session.scalar(select(func.clock_timestamp()))
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
-    today = now.astimezone(DUE_DATE_ZONE).date()
+    """Queue a bounded batch in the caller's transaction and return rows selected."""
     due = (
         select(Vaccination.id.label("current_id"), Vaccination.id, Vaccination.supersedes_id)
         .where(
             Vaccination.status == VaccinationStatus.ACTIVE,
-            Vaccination.next_dose_on == today,
+            Vaccination.next_dose_on == due_on,
         )
         .cte("due_vaccination_lineage", recursive=True)
     )
@@ -38,7 +50,7 @@ async def process_due_vaccinations(
         )
     )
     # The original ID survives corrections. A changed date is a different event.
-    dedupe_key = func.concat("vaccination_due:", cast(due.c.id, Text), ":", today.isoformat())
+    dedupe_key = func.concat("vaccination_due:", cast(due.c.id, Text), ":", due_on.isoformat())
     eligible = (
         await session.execute(
             select(Vaccination.id, Vaccination.patient_user_id, dedupe_key)
@@ -48,7 +60,7 @@ async def process_due_vaccinations(
             .where(
                 due.c.supersedes_id.is_(None),
                 Vaccination.status == VaccinationStatus.ACTIVE,
-                Vaccination.next_dose_on == today,
+                Vaccination.next_dose_on == due_on,
                 User.status == "active",
                 PatientProfile.notification_preferences["vaccination_in_app"].is_distinct_from(
                     cast(literal("false"), JSONB)
@@ -60,7 +72,6 @@ async def process_due_vaccinations(
             .with_for_update(of=Vaccination, skip_locked=True)
         )
     ).all()
-    delivered = 0
     for vaccination_id, patient_id, key in eligible:
         profile = await session.get(
             PatientProfile, patient_id, populate_existing=True, with_for_update={"read": True}
@@ -68,7 +79,7 @@ async def process_due_vaccinations(
         preferences = profile.notification_preferences
         if isinstance(preferences, dict) and preferences.get("vaccination_in_app") is False:
             continue
-        result = await session.execute(
+        await session.execute(
             insert(Notification)
             .values(
                 user_id=patient_id,
@@ -80,7 +91,5 @@ async def process_due_vaccinations(
                 dedupe_key=key,
             )
             .on_conflict_do_nothing(index_elements=[Notification.dedupe_key])
-            .returning(Notification.id)
         )
-        delivered += int(result.scalar_one_or_none() is not None)
-    return delivered
+    return len(eligible)

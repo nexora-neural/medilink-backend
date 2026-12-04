@@ -26,7 +26,9 @@ python -m celery -A app.workers.reminders:app beat --loglevel=INFO --schedule=da
 
 Stop the standalone `python -m app.workers.dose_occurrences` poller before
 starting Beat. Beat schedules dose generation and delivery every two seconds
-and checks today's recorded vaccination due dates every minute. Keep exactly
+and checks today's recorded vaccination due dates every minute. A vaccination
+pass commits up to 100 candidates per batch and finishes the selected due date
+even if midnight falls between batches. Keep exactly
 one Beat process when running additional reminder workers.
 
 After a restart, occurrences still catch up in batches. Dose and snooze
