@@ -37,6 +37,7 @@ from app.modules.identity.request_limits import (
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.prescriptions import repository as prescription_repository
 from app.modules.prescriptions.core_models import Prescription
+from app.modules.prescriptions.models import PrescriptionSharesModel
 from app.modules.prescriptions.schemas import PrescriptionInput
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
 from app.modules.vaccinations.models import Vaccination
@@ -53,11 +54,12 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
             self.engine, class_=RequestAuditAsyncSession, expire_on_commit=False
         )
         self.actor_id = uuid4()
+        self.actor_uid = f"ml215-{uuid4()}"
         async with self.sessions() as session:
             session.add(
                 User(
                     id=self.actor_id,
-                    firebase_uid=f"ml215-{uuid4()}",
+                    firebase_uid=self.actor_uid,
                     display_name="Synthetic audit user",
                     status="active",
                 )
@@ -114,6 +116,115 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
             self.assertEqual(
                 events["database_health"].metadata_["route"], "/health/database"
             )
+        finally:
+            if previous is None:
+                del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous
+
+    async def test_hidden_measurement_vaccination_and_share_are_audited_as_denied(self):
+        patient_id, prescription_id, share_id = uuid4(), uuid4(), uuid4()
+        now = datetime.now(UTC)
+        async with self.sessions() as session:
+            session.add(
+                User(
+                    id=patient_id,
+                    firebase_uid=f"ml215-patient-{uuid4()}",
+                    display_name="Synthetic hidden patient",
+                    status="active",
+                )
+            )
+            await session.flush()
+            session.add(
+                PatientProfile(
+                    user_id=patient_id,
+                    date_of_birth=date(1980, 1, 1),
+                    sex="female",
+                )
+            )
+            await session.flush()
+            session.add(
+                Prescription(
+                    id=prescription_id,
+                    patient_user_id=patient_id,
+                    prescriber_user_id=self.actor_id,
+                    source="doctor",
+                    status="draft",
+                    created_by=self.actor_id,
+                )
+            )
+            session.add(
+                PrescriptionSharesModel(
+                    id=share_id,
+                    prescription_id=prescription_id,
+                    patient_user_id=patient_id,
+                    claim_token_hash=uuid4().hex,
+                    status="created",
+                    claim_expires_at=now,
+                )
+            )
+            await session.commit()
+
+        async def database():
+            async with self.sessions() as session:
+                yield session
+
+        async def identity():
+            return {"uid": self.actor_uid}
+
+        async def allow_rate_limit():
+            return None
+
+        previous = getattr(app.state, "audit_session_factory", None)
+        app.state.audit_session_factory = self.sessions
+        try:
+            overrides = {
+                get_verified_identity: identity,
+                get_session: database,
+                require_authenticated_rate_limit: allow_rate_limit,
+            }
+            with patch.dict(app.dependency_overrides, overrides):
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    responses = []
+                    for resource, hidden_url, missing_url in (
+                        (
+                            "measurement",
+                            f"/api/v1/patients/{patient_id}/measurements",
+                            f"/api/v1/patients/{uuid4()}/measurements",
+                        ),
+                        (
+                            "vaccination",
+                            f"/api/v1/patients/{patient_id}/vaccinations",
+                            f"/api/v1/patients/{uuid4()}/vaccinations",
+                        ),
+                        (
+                            "share",
+                            f"/api/v1/prescription-shares/{share_id}",
+                            f"/api/v1/prescription-shares/{uuid4()}",
+                        ),
+                    ):
+                        hidden = await client.get(hidden_url)
+                        missing = await client.get(missing_url)
+                        self.assertEqual((hidden.status_code, missing.status_code), (404, 404))
+                        self.assertEqual(hidden.json()["code"], missing.json()["code"])
+                        self.assertEqual(hidden.json()["message"], missing.json()["message"])
+                        responses.extend(
+                            ((resource, hidden, "denied"), (resource, missing, "failed"))
+                        )
+
+            async with self.sessions() as session:
+                for resource, response, outcome in responses:
+                    event = await session.scalar(
+                        select(AuditEvent).where(
+                            AuditEvent.request_id == response.headers["x-request-id"],
+                            AuditEvent.action == "api.request",
+                        )
+                    )
+                    self.assertIsNotNone(event, resource)
+                    self.assertEqual(event.actor_user_id, self.actor_id, resource)
+                    self.assertEqual(event.outcome, outcome, resource)
         finally:
             if previous is None:
                 del app.state.audit_session_factory

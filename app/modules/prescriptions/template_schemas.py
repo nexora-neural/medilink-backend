@@ -11,10 +11,11 @@ from app.modules.prescriptions.enums import (
     PrescriptionTemplateStatus,
     PrescriptionTemplateType,
 )
+from app.modules.prescriptions.schemas import PrescriptionItemInput
 
 
-class TemplateItemInput(BaseModel):
-    """Medication fields retained by a template, without prescription-only reminders."""
+class TemplateItemRead(BaseModel):
+    """Medication fields returned by a template, without prescription-only reminders."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -56,7 +57,7 @@ class TemplateInput(BaseModel):
 
     name: str = Field(min_length=1, max_length=120)
     template_type: PrescriptionTemplateType
-    items: list[TemplateItemInput] = Field(min_length=1, max_length=100)
+    items: list[PrescriptionItemInput] = Field(min_length=1, max_length=100)
 
     @field_validator("name")
     @classmethod
@@ -71,7 +72,7 @@ class TemplatePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    items: list[TemplateItemInput] | None = Field(default=None, min_length=1, max_length=100)
+    items: list[PrescriptionItemInput] | None = Field(default=None, min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def validate_patch(self):
@@ -95,7 +96,7 @@ class TemplateRead(BaseModel):
     name: str
     template_type: PrescriptionTemplateType
     status: PrescriptionTemplateStatus
-    items: list[TemplateItemInput]
+    items: list[TemplateItemRead]
     created_at: datetime
     updated_at: datetime
 

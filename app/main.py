@@ -47,17 +47,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match"],
-    expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition"],
-    max_age=600,
-)
-
-
 @app.middleware("http")
 async def assign_request_id(request: Request, call_next):
     request_id = str(uuid4())
@@ -100,6 +89,19 @@ async def assign_request_id(request: Request, call_next):
                     headers={"X-Request-ID": request_id, "Cache-Control": "no-store"},
                 )
     return response
+
+
+# CORS must wrap request auditing so synthetic audit-outage responses also
+# receive CORS headers, including the exposed request ID.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Accept", "Authorization", "Content-Type", "Idempotency-Key", "If-Match"],
+    expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition"],
+    max_age=600,
+)
 
 
 @app.exception_handler(AuthenticationError)

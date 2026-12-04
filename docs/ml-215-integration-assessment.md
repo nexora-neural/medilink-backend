@@ -19,7 +19,7 @@ Audit metadata is limited to method, internal route template, status, actor iden
 
 The local changes also add concealed-denial evidence in selected clinical, prescription, document, FHIR, template, and worker paths; update the audit event documentation and reference OpenAPI; add the 137-operation security inventory; and add request, client, worker, hidden-denial, upload-reconciliation, and request-session architecture regression coverage.
 
-During integrated verification, the ML-172 template response builder was found returning a prescription-input schema where a template-item schema is required. That produced a 500 on create. The local builder now serializes with `TemplateItemInput`; the dedicated ML-172 verifier passes after the fix.
+During integrated verification, the ML-172 template response builder was found returning a prescription-input schema where a template-item schema is required. That produced a 500 on create. The local builder now serializes with `TemplateItemRead`; the request schema continues to accept the existing `suggested_reminder_times` field without storing or returning it.
 
 ## Verification performed
 

@@ -22138,7 +22138,7 @@
           "prescription"
         ]
       },
-      "PrescriptionTemplateItemInput": {
+      "PrescriptionTemplateItemRead": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -22216,7 +22216,7 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
+              "$ref": "#/components/schemas/PrescriptionItemInput"
             }
           }
         },
@@ -22258,7 +22258,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
+              "$ref": "#/components/schemas/PrescriptionTemplateItemRead"
             }
           },
           "created_at": {
@@ -22306,7 +22306,7 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "$ref": "#/components/schemas/PrescriptionTemplateItemInput"
+              "$ref": "#/components/schemas/PrescriptionItemInput"
             }
           }
         }

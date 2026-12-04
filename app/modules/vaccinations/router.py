@@ -32,6 +32,7 @@ from .schemas import (
     VaccinationVersionInput,
 )
 from .service import (
+    ConcealedVaccinationNotFound,
     VaccinationError,
     create_vaccination,
     create_version,
@@ -107,6 +108,8 @@ class VaccinationRoute(APIRoute):
                 status, code, message = exc.status, exc.code, str(exc)
 
             except HTTPException as exc:
+                if isinstance(exc, ConcealedVaccinationNotFound):
+                    request.state.audit_access_denied = True
                 status = exc.status_code
                 code = _http_error_code(exc)
                 message = str(exc.detail)

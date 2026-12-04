@@ -11,7 +11,7 @@ from app.modules.prescriptions.enums import PrescriptionTemplateStatus
 from app.modules.prescriptions.service import confirmation_error
 from app.modules.prescriptions.template_schemas import (
     TemplateDetail,
-    TemplateItemInput,
+    TemplateItemRead,
     TemplatePage,
     TemplateRead,
 )
@@ -67,11 +67,8 @@ async def build_read(session, template):
         created_at=template.created_at,
         updated_at=template.updated_at,
         items=[
-            TemplateItemInput(
-                **{
-                    field: getattr(item, field)
-                    for field in TemplateItemInput.model_fields
-                }
+            TemplateItemRead(
+                **{field: getattr(item, field) for field in TemplateItemRead.model_fields}
             )
             for item in items
         ],

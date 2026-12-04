@@ -15,7 +15,7 @@ from app.modules.prescriptions.ocr_template_models import (
     PrescriptionTemplateItemModel,
     PrescriptionTemplateModel,
 )
-from app.modules.prescriptions.template_schemas import TemplateItemInput
+from app.modules.prescriptions.schemas import PrescriptionItemInput
 
 
 async def get_user_status(session: AsyncSession, user_id: UUID):
@@ -115,7 +115,7 @@ async def create_template(
 async def add_items(
     session: AsyncSession,
     template_id: UUID,
-    items: list[TemplateItemInput],
+    items: list[PrescriptionItemInput],
 ) -> None:
     session.add_all(
         [
@@ -133,7 +133,7 @@ async def add_items(
 async def replace_items(
     session: AsyncSession,
     template_id: UUID,
-    items: list[TemplateItemInput],
+    items: list[PrescriptionItemInput],
 ) -> None:
     await session.execute(
         delete(PrescriptionTemplateItemModel).where(
