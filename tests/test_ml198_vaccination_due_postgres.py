@@ -1,21 +1,23 @@
 """Known vaccination due dates against a disposable, migrated PostgreSQL database."""
 
+import asyncio
 import os
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 
+from celery.exceptions import Retry
 from sqlalchemy import DateTime, literal, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.modules.clinical_records.models import RecordSource
 from app.modules.notifications.models import Notification
 from app.modules.profiles.models import PatientProfile
-from app.modules.vaccinations.due_worker import (
-    drain_due_vaccinations,
-    process_due_vaccination_batch,
-)
+from app.modules.vaccinations.due_worker import process_due_vaccination_batch
 from app.modules.vaccinations.models import Vaccination, VaccinationStatus
+from app.workers import reminders
 from tests import test_ml155_schedules_postgres as fixtures
 
 URL = os.getenv("ML198_TEST_DATABASE_URL")
@@ -101,14 +103,17 @@ class VaccinationDueTests(IsolatedAsyncioTestCase):
         before_midnight = datetime(2026, 12, 4, 18, 29, 59, tzinfo=UTC)
         after_midnight = before_midnight + timedelta(seconds=2)
         # Any new read of the database clock occurs on the next local day.
-        with patch(
-            "app.modules.vaccinations.due_worker.func.clock_timestamp",
-            side_effect=[
-                literal(instant, type_=DateTime(timezone=True))
-                for instant in (before_midnight, after_midnight)
-            ],
-        ) as clock:
-            await drain_due_vaccinations(self.sessions)
+        with (
+            patch.object(reminders, "async_session", self.sessions),
+            patch(
+                "app.modules.vaccinations.due_worker.func.clock_timestamp",
+                side_effect=[
+                    literal(instant, type_=DateTime(timezone=True))
+                    for instant in (before_midnight, after_midnight)
+                ],
+            ) as clock,
+        ):
+            await reminders._process_vaccinations({})
             self.assertEqual(clock.call_count, 1)
             ids_query = select(Notification.related_id).where(
                 Notification.user_id == self.patient.id
@@ -117,6 +122,60 @@ class VaccinationDueTests(IsolatedAsyncioTestCase):
                 self.assertCountEqual(await session.scalars(ids_query), due_ids)
 
             # The next scheduled run handles the new local day independently.
-            await drain_due_vaccinations(self.sessions)
+            await reminders._process_vaccinations({})
             async with self.sessions() as session:
                 self.assertCountEqual(await session.scalars(ids_query), due_ids | {next_day_id})
+
+    async def test_retry_after_colombo_midnight_completes_original_due_date(self):
+        due_ids = {(await self.record(self.today)).id for _ in range(101)}
+        next_day_id = (await self.record(self.today + timedelta(days=1))).id
+        await self.db.commit()
+
+        now = datetime(2026, 12, 4, 18, 29, 58, tzinfo=UTC)
+        batches = 0
+
+        async def fail_second_batch(session, **kwargs):
+            nonlocal batches
+            batches += 1
+            selected = await process_due_vaccination_batch(session, **kwargs)
+            if batches == 2:
+                raise OperationalError(None, None, OSError("synthetic transient failure"))
+            return selected
+
+        ids_query = select(Notification.related_id).where(Notification.user_id == self.patient.id)
+        loop = asyncio.get_running_loop()
+        # Run Celery's synchronous task and retry entry points while keeping the
+        # test's PostgreSQL connection on the loop where it was opened.
+        task_runner = SimpleNamespace(
+            run=lambda coroutine: asyncio.run_coroutine_threadsafe(coroutine, loop).result()
+        )
+        with (
+            patch.object(reminders, "async_session", self.sessions),
+            patch.object(reminders, "asyncio", task_runner),
+            patch(
+                "app.modules.vaccinations.due_worker.func.clock_timestamp",
+                side_effect=lambda: literal(now, type_=DateTime(timezone=True)),
+            ) as clock,
+            patch(
+                "app.modules.vaccinations.due_worker.process_due_vaccination_batch",
+                side_effect=fail_second_batch,
+            ),
+        ):
+            with self.assertRaises(Retry) as retry:
+                await asyncio.to_thread(reminders.process_vaccinations.apply, throw=True)
+            async with self.sessions() as session:
+                committed = list(await session.scalars(ids_query))
+            self.assertEqual(len(committed), 100)
+            self.assertEqual(len(set(committed)), 100)
+            self.assertLess(set(committed), due_ids)
+
+            now += timedelta(seconds=12)
+            retry_signature = retry.exception.sig
+            self.assertEqual(retry_signature.kwargs, {"due_on": self.today.isoformat()})
+            await asyncio.to_thread(retry_signature.apply, throw=True)
+
+            self.assertEqual(clock.call_count, 1)
+            async with self.sessions() as session:
+                finished = list(await session.scalars(ids_query))
+            self.assertCountEqual(finished, due_ids)
+            self.assertNotIn(next_day_id, finished)

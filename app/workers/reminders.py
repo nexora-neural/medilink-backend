@@ -2,6 +2,8 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import date
+from functools import partial
 
 from celery import Celery
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -10,7 +12,10 @@ from app.core.config import settings
 from app.database import models as _models  # noqa: F401
 from app.database.session import async_session, close_db
 from app.modules.medication.occurrence_worker import process_active_schedules
-from app.modules.vaccinations.due_worker import drain_due_vaccinations
+from app.modules.vaccinations.due_worker import (
+    current_vaccination_due_date,
+    drain_due_vaccinations,
+)
 
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 10
@@ -54,13 +59,24 @@ async def _process_doses() -> None:
         await process_active_schedules(session)
 
 
-async def _process_vaccinations() -> None:
-    await drain_due_vaccinations(async_session)
+async def _process_vaccinations(retry_kwargs: dict[str, str]) -> None:
+    if "due_on" in retry_kwargs:
+        due_on = date.fromisoformat(retry_kwargs["due_on"])
+    else:
+        async with async_session() as session:
+            due_on = await current_vaccination_due_date(session)
+            retry_kwargs["due_on"] = due_on.isoformat()
+    await drain_due_vaccinations(async_session, due_on=due_on)
 
 
 # Limit retries to transient connection/transaction failures. Suppress raw
 # database exception details in Celery logs.
-def _execute(task, process: Callable[[], Awaitable[None]]) -> None:
+def _execute(
+    task,
+    process: Callable[[], Awaitable[None]],
+    *,
+    retry_kwargs: dict[str, str] | None = None,
+) -> None:
     try:
         asyncio.run(_run_pass(process))
     except (DBAPIError, OSError) as error:
@@ -70,7 +86,7 @@ def _execute(task, process: Callable[[], Awaitable[None]]) -> None:
             or getattr(error.orig, "sqlstate", None) in {"40001", "40P01"}
         )
         if transient:
-            raise task.retry(countdown=RETRY_DELAY_SECONDS) from None
+            raise task.retry(countdown=RETRY_DELAY_SECONDS, kwargs=retry_kwargs) from None
         raise RuntimeError("Reminder database pass failed.") from None
 
 
@@ -80,5 +96,7 @@ def process_doses(self) -> None:
 
 
 @app.task(bind=True, name="medilink.reminders.process_vaccinations", max_retries=MAX_RETRIES)
-def process_vaccinations(self) -> None:
-    _execute(self, _process_vaccinations)
+def process_vaccinations(self, due_on: str | None = None) -> None:
+    # Celery serializes this date into the retry so a new worker can resume it.
+    retry_kwargs = {"due_on": due_on} if due_on is not None else {}
+    _execute(self, partial(_process_vaccinations, retry_kwargs), retry_kwargs=retry_kwargs)

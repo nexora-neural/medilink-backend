@@ -15,16 +15,17 @@ from app.modules.vaccinations.models import Vaccination, VaccinationStatus
 DUE_DATE_ZONE = ZoneInfo("Asia/Colombo")
 
 
+async def current_vaccination_due_date(session: AsyncSession) -> date:
+    now = await session.scalar(select(func.clock_timestamp()))
+    return now.astimezone(DUE_DATE_ZONE).date()
+
+
 async def drain_due_vaccinations(
-    sessions: async_sessionmaker[AsyncSession], *, batch_size: int = 100
+    sessions: async_sessionmaker[AsyncSession], *, due_on: date, batch_size: int = 100
 ) -> None:
-    """Finish the due day selected by the first batch, even across midnight."""
-    due_on = None
+    """Finish the selected due date in separate bounded transactions."""
     while True:
         async with sessions.begin() as session:
-            if due_on is None:
-                now = await session.scalar(select(func.clock_timestamp()))
-                due_on = now.astimezone(DUE_DATE_ZONE).date()
             selected = await process_due_vaccination_batch(
                 session, due_on=due_on, batch_size=batch_size
             )
@@ -85,7 +86,7 @@ async def process_due_vaccination_batch(
                 user_id=patient_id,
                 notification_type="vaccination_due",
                 title="Vaccination reminder",
-                body="A recorded vaccine dose is due today.",
+                body="A recorded vaccine dose is due.",
                 related_type="vaccination",
                 related_id=vaccination_id,
                 dedupe_key=key,
