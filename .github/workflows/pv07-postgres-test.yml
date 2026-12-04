@@ -44,11 +44,10 @@ jobs:
       - name: Install backend test dependencies
         run: |
           python -m pip install -r requirements-dev.txt
-          # FastAPI 0.162.0 currently raises in its native telemetry logger
-          # wrapper during TestClient requests. Keep this CI job on the
-          # upstream-fixed release until the project dependency range is
-          # deliberately updated and verified.
-          python -m pip install "fastapi==0.142.3"
+          # Native telemetry in recent FastAPI releases currently raises
+          # during TestClient requests with this OpenTelemetry API version.
+          # Pin the last pre-telemetry release for this CI job.
+          python -m pip install "fastapi==0.141.1"
       - name: Apply database migrations
         run: python -m alembic upgrade head
       - name: Run verification PostgreSQL integration tests
