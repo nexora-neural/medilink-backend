@@ -263,6 +263,16 @@ class DispensingPostgresTests(ml154_fixtures.LifecycleFixture):
             )
         )
         self.assertEqual(audits, 1)
+        event_audit = await self.db.scalar(
+            select(AuditEvent).where(
+                AuditEvent.target_id == UUID(first.json()["event"]["id"]),
+                AuditEvent.action == "dispensing.created",
+            )
+        )
+        self.assertEqual(event_audit.actor_user_id, self.pharmacist.id)
+        self.assertEqual(event_audit.target_type, "dispensing_event")
+        self.assertEqual(event_audit.outcome, "success")
+        self.assertEqual(event_audit.request_id, first.headers["X-Request-ID"])
 
     async def test_whole_reversal_once_and_replacement_restores_remaining(self):
         original = await self.save(6)
@@ -279,6 +289,16 @@ class DispensingPostgresTests(ml154_fixtures.LifecycleFixture):
         )
         self.assertEqual((await self.save(6, "ml169-replacement")).status_code, 201)
         self.assertEqual(await self.event_count(), 3)
+        reversal_audit = await self.db.scalar(
+            select(AuditEvent).where(
+                AuditEvent.target_id == UUID(reversed_event.json()["event"]["id"]),
+                AuditEvent.action == "dispensing.reversed",
+            )
+        )
+        self.assertEqual(reversal_audit.actor_user_id, self.pharmacist.id)
+        self.assertEqual(reversal_audit.target_type, "dispensing_event")
+        self.assertEqual(reversal_audit.outcome, "success")
+        self.assertEqual(reversal_audit.request_id, reversed_event.headers["X-Request-ID"])
         retained = await self.db.get(Event, UUID(event_id))
         self.assertIsNone(retained.reversal_of_id)
         self.assertIsNone(retained.reason)

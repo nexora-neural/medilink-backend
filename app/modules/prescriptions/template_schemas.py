@@ -1,6 +1,8 @@
 """Request and response schemas for doctor-owned prescription templates."""
 
 from datetime import datetime
+from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -10,6 +12,44 @@ from app.modules.prescriptions.enums import (
     PrescriptionTemplateType,
 )
 from app.modules.prescriptions.schemas import PrescriptionItemInput
+
+
+class TemplateItemRead(BaseModel):
+    """Medication fields returned by a template, without prescription-only reminders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    medicine_id: UUID | None = None
+    medicine_name_snapshot: str = Field(min_length=1, max_length=200)
+    dose_text: str = Field(min_length=1, max_length=200)
+    route: str | None = Field(default=None, max_length=100)
+    frequency: str = Field(min_length=1, max_length=200)
+    duration_days: int | None = Field(default=None, ge=1)
+    instructions: str | None = Field(default=None, max_length=2000)
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=3)
+    quantity_unit: Literal["tablet", "capsule", "mL"] | None = None
+    is_prn: bool
+
+    @field_validator("medicine_name_snapshot", "dose_text", "frequency")
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Value must not be blank.")
+        return value
+
+    @field_validator("route", "instructions")
+    @classmethod
+    def optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def quantity_pair(self):
+        if (self.quantity is None) != (self.quantity_unit is None):
+            raise ValueError("quantity and quantity_unit must be supplied together.")
+        return self
 
 
 class TemplateInput(BaseModel):
@@ -56,7 +96,7 @@ class TemplateRead(BaseModel):
     name: str
     template_type: PrescriptionTemplateType
     status: PrescriptionTemplateStatus
-    items: list[PrescriptionItemInput]
+    items: list[TemplateItemRead]
     created_at: datetime
     updated_at: datetime
 

@@ -70,6 +70,7 @@ async def _require_own_patient(
 ) -> None:
     if user.id != patient_id:
         # Hide other patients' OCR existence and metadata.
+        request.state.audit_access_denied = True
         raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
     source = await require_prescription_access(
         session,
@@ -233,7 +234,10 @@ async def read_job(
     job = await session.scalar(
         select(PrescriptionOcrJobModel).where(PrescriptionOcrJobModel.id == job_id)
     )
-    if job is None or user.id != job.patient_user_id:
+    if job is None:
+        raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
+    if user.id != job.patient_user_id:
+        request.state.audit_access_denied = True
         raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
     await _require_own_patient(session, user=user, request=request, patient_id=job.patient_user_id)
     return _job_read(job)
@@ -254,7 +258,10 @@ async def retry_job(
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if job is None or user.id != job.patient_user_id:
+        if job is None:
+            raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
+        if user.id != job.patient_user_id:
+            request.state.audit_access_denied = True
             raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
         await _require_own_patient(
             session, user=user, request=request, patient_id=job.patient_user_id
@@ -310,7 +317,10 @@ async def create_reviewed_draft(
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if job is None or job.patient_user_id != patient_id or user.id != patient_id:
+        if job is None:
+            raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
+        if job.patient_user_id != patient_id or user.id != patient_id:
+            request.state.audit_access_denied = True
             raise _error(request, 404, "RESOURCE_NOT_FOUND", "OCR resource not found.")
         await _require_own_patient(session, user=user, request=request, patient_id=patient_id)
 

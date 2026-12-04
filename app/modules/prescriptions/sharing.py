@@ -131,7 +131,10 @@ async def create(db, actor, request, payload):
     rx = await db.scalar(
         select(Prescription).where(Prescription.id == payload.prescription_id).with_for_update()
     )
-    if rx is None or rx.patient_user_id != actor.id:
+    if rx is None:
+        fail(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
+    if rx.patient_user_id != actor.id:
+        request.state.audit_access_denied = True
         fail(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
     active_rx(request, rx)
     now = await clock(db)
@@ -183,10 +186,12 @@ async def operate(db, actor, request, share_id, action, payload=None):
     if action in ("confirm", "revoke") or actor.id == share.patient_user_id:
         await actor_check(db, actor, request, "patient")
         if actor.id != share.patient_user_id:
+            request.state.audit_access_denied = True
             fail(request, 404, "RESOURCE_NOT_FOUND", "Share not found.")
     elif actor.id == share.claimed_by:
         await pharmacy_check(db, actor, request, share.claimed_organization_id)
     else:
+        request.state.audit_access_denied = True
         fail(request, 404, "RESOURCE_NOT_FOUND", "Share not found.")
     now = await clock(db)
     if action == "confirm":

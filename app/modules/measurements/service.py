@@ -1,7 +1,10 @@
 from app.core.idempotency import (
-    IdempotencyConflict, IdempotencyScope, lock_and_replay, request_digest, save_success,
+    IdempotencyConflict,
+    IdempotencyScope,
+    lock_and_replay,
+    request_digest,
+    save_success,
 )
-
 from app.modules.audit.service import append_event
 
 from .repository import (
@@ -15,10 +18,11 @@ from .schemas import MeasurementsRead
 
 
 class MeasurementError(Exception):
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, *, concealed_denial=False):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.concealed_denial = concealed_denial
 
 
 async def measurement_access(db, actor, patient, *, write=False, consultation=None):
@@ -39,7 +43,9 @@ async def measurement_access(db, actor, patient, *, write=False, consultation=No
     if not actor["is_verified_doctor"]:
         if actor["is_doctor"]:
             raise MeasurementError(403, "FORBIDDEN", "Doctor verification is required.")
-        raise MeasurementError(404, "NOT_FOUND", "Patient record not found.")
+        raise MeasurementError(
+            404, "NOT_FOUND", "Patient record not found.", concealed_denial=True,
+        )
 
     params = dict(patient=patient, actor=actor["id"])
     grant = await fetch_one(db, f"""
@@ -47,7 +53,9 @@ async def measurement_access(db, actor, patient, *, write=False, consultation=No
         WHERE {GRANT_ACCESS} LIMIT 1
     """, **params)
     if grant is None:
-        raise MeasurementError(404, "NOT_FOUND", "Patient record not found.")
+        raise MeasurementError(
+            404, "NOT_FOUND", "Patient record not found.", concealed_denial=True,
+        )
     if profile["status"] != "active":
         raise MeasurementError(403, "FORBIDDEN", "Patient account is inactive.")
     if write:
@@ -104,11 +112,23 @@ async def create_measurement(db, actor, patient, body, request_id):
 async def correct_measurement(db, actor, measurement_id, body, key, request_id, request_json):
     original = await lock_owned_reading(db, measurement_id, actor["id"])
     if original is None:
-        raise MeasurementError(404, "NOT_FOUND", "Measurement not found.")
+        exists = await fetch_one(
+            db,
+            "SELECT id FROM measurements WHERE id = :measurement",
+            measurement=measurement_id,
+        )
+        raise MeasurementError(
+            404,
+            "NOT_FOUND",
+            "Measurement not found.",
+            concealed_denial=exists is not None,
+        )
     if not actor["is_patient"] or original["source"] != "patient":
         raise MeasurementError(403, "FORBIDDEN", "Only your own patient entries can be corrected.")
 
-    scope = IdempotencyScope("user", actor["id"], "correctPatientMeasurement", str(measurement_id), key)
+    scope = IdempotencyScope(
+        "user", actor["id"], "correctPatientMeasurement", str(measurement_id), key
+    )
     digest = request_digest(request_json)
     try:
         previous = await lock_and_replay(db, scope, digest, fetch_one)

@@ -108,7 +108,10 @@ async def confirm_patient_draft(
     """
     try:
         prescription = await repository.lock_prescription(session, prescription_id)
-        if prescription is None or prescription.patient_user_id != user.id:
+        if prescription is None:
+            raise confirmation_error(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
+        if prescription.patient_user_id != user.id:
+            request.state.audit_access_denied = True
             raise confirmation_error(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
         authorized_source = await require_prescription_access(
             session,
@@ -256,6 +259,7 @@ async def review_patient_evidence(
         except AuthenticationError as exc:
             if exc.status_code != 403:
                 raise
+            request.state.audit_access_denied = True
             raise confirmation_error(
                 request, 404, "RESOURCE_NOT_FOUND", "Prescription not found."
             ) from None
@@ -844,6 +848,7 @@ async def export_prescription_pdf(
         roles = await current_roles(session, user.id)
         is_verified_doctor = "doctor" in roles and await verified_doctor(session, user.id)
         if actor_status == "active" and ("doctor" not in roles or is_verified_doctor):
+            request.state.audit_access_denied = True
             raise AuthenticationError(
                 status_code=404,
                 detail={

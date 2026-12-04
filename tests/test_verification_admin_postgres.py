@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -510,6 +511,56 @@ class VerificationAdminPostgreSQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(persisted_second_profile.verification_status, "pending")
         self.assertEqual(persisted_second_application.user_id, other.id)
         self.assertEqual(persisted_second_application.status, "pending")
+    async def test_foreign_evidence_submission_is_concealed_and_audited_denied(self):
+        await self.session.delete(self.application)
+        self.profile.verification_status = "not_submitted"
+        other = await self._create_user("ML48 synthetic evidence owner")
+        evidence = Document(
+            owner_user_id=other.id,
+            uploaded_by=other.id,
+            patient_user_id=None,
+            source=RecordSource.DOCTOR,
+            document_type="verification_evidence",
+            original_filename="synthetic-foreign-evidence.pdf",
+            storage_key=f"test/{uuid4()}",
+            media_type="application/pdf",
+            byte_size=1,
+        )
+        self.session.add(evidence)
+        await self.session.commit()
+        self.actor = self.applicant
+
+        previous_factory = getattr(app.state, "audit_session_factory", None)
+
+        @asynccontextmanager
+        async def audit_session():
+            yield self.session
+
+        app.state.audit_session_factory = audit_session
+        try:
+            response = await self.client.post(
+                "/api/v1/verification-applications",
+                json={
+                    "role": "doctor",
+                    "registration_number": "SLMC-ML48-FOREIGN",
+                    "evidence_document_ids": [str(evidence.id)],
+                },
+            )
+            self.assertEqual(response.status_code, 404, response.text)
+            event = await self.session.scalar(
+                select(AuditEvent).where(
+                    AuditEvent.request_id == response.headers["x-request-id"],
+                    AuditEvent.action == "api.request",
+                )
+            )
+            self.assertIsNotNone(event)
+            self.assertEqual(event.outcome, "denied")
+        finally:
+            if previous_factory is None:
+                del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous_factory
+
     async def test_more_info_resubmission_requires_new_evidence_and_preserves_history(self):
         original_content = b"%PDF-1.4\nML-269 original synthetic evidence\n%%EOF\n"
         additional_content = b"%PDF-1.4\nML-269 requested synthetic evidence\n%%EOF\n"

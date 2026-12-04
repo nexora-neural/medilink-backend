@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.main import app
+from app.modules.audit.models import AuditEvent
 from app.modules.identity.request_limits import require_resolution_rate_limit
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.prescriptions.models import PrescriptionSharesModel as Share
@@ -123,6 +124,51 @@ class SharePostgresTests(ml154_fixtures.LifecycleFixture):
         self.assertEqual(
             (await self.client.get(self.share_path + "/prescription")).status_code, 403
         )
+
+    async def test_share_workflow_events_correlate_actor_target_and_request_id(self):
+        created = await self.create_share()
+        share_id = UUID(self.created["share"]["id"])
+        claimed = await self.claim_share()
+        self.actor = self.patient
+        confirmed = await self.client.post(self.share_path + "/confirm")
+        self.actor = self.pharmacist
+        prescription = await self.client.get(self.share_path + "/prescription")
+        self.actor = self.patient
+        revoked = await self.client.post(
+            self.share_path + "/revoke", json={"reason": "Synthetic audit test"}
+        )
+
+        expected = [
+            ("created", self.patient.id, created),
+            ("claimed", self.pharmacist.id, claimed),
+            ("confirm", self.patient.id, confirmed),
+            ("prescription_read", self.pharmacist.id, prescription),
+            ("revoke", self.patient.id, revoked),
+        ]
+        for action, actor_id, response in expected:
+            self.assertLess(response.status_code, 400, response.text)
+            event = await self.db.scalar(
+                select(AuditEvent).where(
+                    AuditEvent.action == f"prescription.share.{action}",
+                    AuditEvent.target_id == share_id,
+                )
+            )
+            self.assertIsNotNone(event, action)
+            self.assertEqual(event.actor_user_id, actor_id)
+            self.assertEqual(event.target_type, "prescription_share")
+            self.assertEqual(event.outcome, "success")
+            self.assertEqual(event.request_id, response.headers["X-Request-ID"])
+
+        events = (
+            await self.db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.target_id == share_id,
+                    AuditEvent.action.like("prescription.share.%"),
+                )
+            )
+        ).all()
+        self.assertEqual(len(events), len(expected))
+        self.assertNotIn(self.created["claim_token"], str([event.metadata_ for event in events]))
 
     async def test_pharmacist_claim_history_is_private_and_tracks_server_status(self):
         path = "/api/v1/me/prescription-share-claims?page=1&page_size=1"

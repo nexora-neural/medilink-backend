@@ -30,6 +30,13 @@ class VaccinationError(Exception):
         self.code = code
 
 
+class ConcealedVaccinationNotFound(HTTPException):
+    """A public 404 used when authorization requires hiding a record."""
+
+    def __init__(self):
+        super().__init__(404, "Vaccination resource was not found.")
+
+
 class VaccinationConflict(HTTPException):
     def __init__(self, code: str, detail: str):
         super().__init__(409, detail)
@@ -42,6 +49,10 @@ def _value(value):
 
 def _missing():
     raise HTTPException(404, "Vaccination resource was not found.")
+
+
+def _concealed_missing():
+    raise ConcealedVaccinationNotFound()
 
 
 def _scope(actor, record_id, key):
@@ -139,7 +150,7 @@ async def _access(
         return "patient", None
 
     if not actor["is_doctor"]:
-        _missing()
+        _concealed_missing()
 
     if not actor["is_verified_doctor"]:
         raise HTTPException(403, "Doctor verification is required.")
@@ -152,7 +163,7 @@ async def _access(
     )
 
     if grant is None:
-        _missing()
+        _concealed_missing()
 
     return "doctor", grant["organization_id"]
 
@@ -277,7 +288,7 @@ async def create_version(
         )
 
     if source == "doctor" and organization_id != original.organization_id:
-        _missing()
+        _concealed_missing()
 
     scope = _scope(actor, record_id, idempotency_key)
     digest = request_digest(request_json)

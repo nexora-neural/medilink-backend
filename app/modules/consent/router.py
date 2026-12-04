@@ -40,6 +40,8 @@ class GrantRoute(APIRoute):
                     raise
                 status_code, code, message = 400, "BAD_REQUEST", "Malformed JSON."
             except HTTPException as exc:
+                if isinstance(exc, service.ConcealedGrantAccessDenied):
+                    request.state.audit_access_denied = True
                 if exc.status_code not in ERROR_CODES:
                     raise
                 status_code = exc.status_code

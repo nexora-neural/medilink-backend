@@ -38,6 +38,7 @@ async def authorize(db, actor, request, rx, *, write=False, consultation_id=None
         )
     except AuthenticationError as exc:
         if exc.status_code == 403 and actor.id not in (rx.patient_user_id, rx.prescriber_user_id):
+            request.state.audit_access_denied = True
             fail(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
         raise
 
@@ -376,6 +377,12 @@ async def discard_draft(
             )
         )
         if not owned:
+            if (
+                rx is not None
+                and rx.patient_user_id != user.id
+                and rx.prescriber_user_id != user.id
+            ):
+                request.state.audit_access_denied = True
             fail(request, 404, "RESOURCE_NOT_FOUND", "Prescription not found.")
         account = await session.scalar(
             select(User.status).where(User.id == user.id).with_for_update(read=True)

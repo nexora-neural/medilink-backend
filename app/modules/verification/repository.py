@@ -159,3 +159,7 @@ async def get_owned_evidence(db: AsyncSession, document_id: UUID, user_id: UUID)
         )
         .with_for_update()
     )
+
+
+async def get_evidence_owner_id(db: AsyncSession, document_id: UUID) -> UUID | None:
+    return await db.scalar(select(Document.owner_user_id).where(Document.id == document_id))

@@ -30,6 +30,13 @@ class FhirExportError(Exception):
         self.message = message
 
 
+class FhirConcealedAccessDenied(FhirExportError):
+    """Access denial whose public error is indistinguishable from not found."""
+
+    def __init__(self) -> None:
+        super().__init__(404, "RESOURCE_NOT_FOUND", "The requested resource is not available.")
+
+
 def _error(status_code: int, code: str, message: str) -> FhirExportError:
     return FhirExportError(status_code, code, message)
 
@@ -58,12 +65,12 @@ async def _authorize_read(
 
     if "doctor" not in roles:
         if "patient" in roles:
-            raise _not_found()
+            raise FhirConcealedAccessDenied()
         raise _denied()
 
     if not await repository.is_verified_doctor(session, user.id):
         if "patient" in roles:
-            raise _not_found()
+            raise FhirConcealedAccessDenied()
         raise _denied()
 
     organizations = await repository.get_current_grant_organizations(
@@ -75,7 +82,7 @@ async def _authorize_read(
     if not organizations:
         # Conceal whether the patient or resource exists when the doctor has no
         # current grant for this category.
-        raise _not_found()
+        raise FhirConcealedAccessDenied()
 
     for organization_id in organizations:
         try:
@@ -92,7 +99,7 @@ async def _authorize_read(
 
     # A matching grant row can still be unusable if its organization membership
     # was revoked or the organization became inactive after the query.
-    raise _not_found()
+    raise FhirConcealedAccessDenied()
 
 
 async def _require_medication_export_actor(session: AsyncSession, user: User) -> None:

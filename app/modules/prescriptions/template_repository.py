@@ -40,6 +40,14 @@ async def lock_owned_template(
     )
 
 
+async def get_template_owner(session: AsyncSession, template_id: UUID) -> UUID | None:
+    return await session.scalar(
+        select(PrescriptionTemplateModel.doctor_user_id).where(
+            PrescriptionTemplateModel.id == template_id
+        )
+    )
+
+
 async def list_owned_templates(
     session: AsyncSession,
     *,

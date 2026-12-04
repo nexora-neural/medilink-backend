@@ -74,6 +74,13 @@ class AuditEventInput(BaseModel):
             if key == "changed_fields":
                 if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
                     raise ValueError("changed_fields must contain field names only.")
+            elif key == "dose_occurrence_id":
+                if not isinstance(value, str):
+                    raise ValueError("dose_occurrence_id must be a UUID.")
+                try:
+                    UUID(value)
+                except ValueError as exc:
+                    raise ValueError("dose_occurrence_id must be a UUID.") from exc
             elif value is not None and not isinstance(value, (str, int, float, bool)):
                 raise ValueError(f"Audit metadata field {key} must be a scalar value.")
             if isinstance(value, str) and len(value) > 200:

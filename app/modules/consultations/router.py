@@ -48,6 +48,8 @@ class ConsultationRoute(APIRoute):
                 code = "BAD_REQUEST"
                 message = "Malformed JSON."
             except HTTPException as exc:
+                if isinstance(exc, service.ConcealedConsultationAccessDenied):
+                    request.state.audit_access_denied = True
                 if exc.status_code not in ERROR_CODES:
                     raise
 

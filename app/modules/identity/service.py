@@ -65,6 +65,8 @@ async def audited_action(
         await session.commit()
     except SupportDecisionError as error:
         await session.rollback()
+        request.state.api_request_status_code = error.status
+        request.state.api_request_outcome = "denied" if error.status == 403 else "failed"
         code = {
             403: "ACCESS_DENIED",
             404: "RESOURCE_NOT_FOUND",

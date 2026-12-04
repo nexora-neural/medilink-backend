@@ -1,6 +1,8 @@
 """ML-172 shortcut ownership, state and prescription safety regressions."""
 
+import json
 from contextlib import ExitStack
+from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
@@ -51,6 +53,23 @@ class TemplateContractTests(TestCase):
             422,
         )
 
+    def test_template_inputs_keep_legacy_reminder_field_out_of_responses(self):
+        from app.modules.prescriptions.template_schemas import (
+            TemplateInput,
+            TemplateItemRead,
+            TemplatePatch,
+        )
+
+        for reminders in ([], ["08:00"]):
+            with self.subTest(reminders=reminders):
+                item = {**ITEM, "suggested_reminder_times": reminders}
+                TemplateInput.model_validate(
+                    {"name": "Compatible", "template_type": "template", "items": [item]}
+                )
+                TemplatePatch.model_validate({"items": [item]})
+
+        self.assertNotIn("suggested_reminder_times", TemplateItemRead.model_fields)
+
     def test_malformed_json_returns_400_without_calling_services(self):
         path = f"/api/v1/prescription-templates/{uuid4()}"
 
@@ -92,6 +111,49 @@ class TemplateContractTests(TestCase):
 
     def test_openapi_documents_full_contract_response_set(self):
         spec = self.client.get("/openapi.json").json()
+        template_item_schemas = spec["components"]["schemas"]
+        input_schema = template_item_schemas["PrescriptionItemInput"]
+        output_schema = template_item_schemas["TemplateItemRead"]
+        self.assertIn("suggested_reminder_times", input_schema["properties"])
+        self.assertNotIn("suggested_reminder_times", output_schema["properties"])
+        create_items = template_item_schemas["TemplateInput"]["properties"]["items"]
+        self.assertEqual(
+            create_items["items"]["$ref"], "#/components/schemas/PrescriptionItemInput"
+        )
+        patch_items = template_item_schemas["TemplatePatch"]["properties"]["items"]
+        self.assertEqual(
+            patch_items["anyOf"][0]["items"]["$ref"],
+            "#/components/schemas/PrescriptionItemInput",
+        )
+        response_item = template_item_schemas["TemplateRead"]["properties"]["items"]["items"]
+        self.assertEqual(response_item["$ref"], "#/components/schemas/TemplateItemRead")
+
+        reference = json.loads(
+            (Path(__file__).parents[1] / "docs/reference-contract/03_OPENAPI.json").read_text()
+        )
+        reference_schemas = reference["components"]["schemas"]
+        self.assertIn(
+            "suggested_reminder_times",
+            reference_schemas["PrescriptionItemInput"]["properties"],
+        )
+        self.assertNotIn(
+            "suggested_reminder_times",
+            reference_schemas["PrescriptionTemplateItemRead"]["properties"],
+        )
+        for schema_name in ("PrescriptionTemplateInput", "PrescriptionTemplatePatch"):
+            with self.subTest(reference_schema=schema_name):
+                item_schema = reference_schemas[schema_name]["properties"]["items"]["items"]
+                self.assertEqual(
+                    item_schema["$ref"],
+                    "#/components/schemas/PrescriptionItemInput",
+                )
+        response_items = reference_schemas["PrescriptionTemplateRead"]["properties"]["items"][
+            "items"
+        ]
+        self.assertEqual(
+            response_items["$ref"],
+            "#/components/schemas/PrescriptionTemplateItemRead",
+        )
 
         error_codes = {
             "400",
@@ -149,7 +211,7 @@ class TemplatePostgresTests(LifecycleFixture):
         body = {
             "name": " Example ",
             "template_type": "favourite",
-            "items": [ITEM],
+            "items": [{**ITEM, "suggested_reminder_times": []}],
         }
         result = await self.client.post(ROOT, json=body)
 
@@ -157,6 +219,7 @@ class TemplatePostgresTests(LifecycleFixture):
         row = result.json()["template"]
         self.assertEqual(row["name"], "Example")
         self.assertEqual(row["doctor_user_id"], str(self.doctor.id))
+        self.assertNotIn("suggested_reminder_times", row["items"][0])
 
         path = f"/api/v1/prescription-templates/{row['id']}"
 
@@ -170,7 +233,7 @@ class TemplatePostgresTests(LifecycleFixture):
             path,
             json={
                 "name": "Updated",
-                "items": [{**ITEM, "dose_text": "Two"}],
+                "items": [{**ITEM, "dose_text": "Two", "suggested_reminder_times": ["08:00"]}],
             },
         )
         self.assertEqual(changed.status_code, 200, changed.text)

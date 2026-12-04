@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.vaccinations import service
 from app.modules.vaccinations.schemas import VaccinationInput, VaccinationVersionInput
@@ -67,6 +69,28 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
             notes="Corrected entry",
             reason="Incorrect date",
         )
+
+    async def test_original_doctor_in_other_organization_is_concealed_denial(self):
+        self.original.recorded_by = self.doctor
+        self.original.source = "doctor"
+        self.original.organization_id = uuid4()
+        with (
+            patch.object(
+                service.repository, "lock_vaccination", AsyncMock(return_value=self.original)
+            ),
+            patch.object(service, "_access", AsyncMock(return_value=("doctor", uuid4()))),
+        ):
+            with self.assertRaises(service.ConcealedVaccinationNotFound) as raised:
+                await service.create_version(
+                    object(),
+                    self.doctor_actor,
+                    self.record_id,
+                    self.version_body(),
+                    "vaccination-key-001",
+                    self.request_id,
+                    {},
+                )
+        self.assertEqual(raised.exception.status_code, 404)
 
     async def test_patient_correction_preserves_original_consultation(self):
         insert = AsyncMock(return_value=self.response_row)
@@ -289,6 +313,59 @@ class VaccinationServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual(parameters["page"].field_info.metadata[0].ge, 1)
         self.assertEqual(parameters["page_size"].field_info.metadata[0].ge, 1)
         self.assertEqual(parameters["page_size"].field_info.metadata[1].le, 100)
+
+    async def test_unexpected_route_error_does_not_log_exception_details(self):
+        from app.database.session import get_session
+        from app.main import app
+        from app.modules.identity.auth import get_verified_identity
+        from app.modules.identity.request_limits import require_authenticated_rate_limit
+
+        async def session_override():
+            async with AsyncSession() as session:
+                yield session
+
+        async def identity_override():
+            return {"uid": "synthetic-vaccination-actor", "firebase": {}}
+
+        async def rate_limit_override():
+            return None
+
+        secret = "synthetic clinical exception detail"
+        with (
+            patch.dict(
+                app.dependency_overrides,
+                {
+                    get_session: session_override,
+                    get_verified_identity: identity_override,
+                    require_authenticated_rate_limit: rate_limit_override,
+                },
+            ),
+            patch(
+                "app.modules.vaccinations.router.active_actor",
+                new=AsyncMock(return_value={"id": uuid4(), "is_patient": True}),
+            ),
+            patch(
+                "app.modules.vaccinations.router.create_vaccination",
+                new=AsyncMock(side_effect=RuntimeError(secret)),
+            ),
+            self.assertLogs("app.modules.vaccinations.router", level="ERROR") as captured,
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    f"/api/v1/patients/{uuid4()}/vaccinations",
+                    json={
+                        "consultation_id": str(uuid4()),
+                        "vaccine_name": "Synthetic vaccine",
+                        "administered_on": "2026-12-04",
+                    },
+                )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn(response.headers["X-Request-ID"], captured.output[0])
+        self.assertNotIn(secret, "\n".join(captured.output))
 
     async def test_version_endpoint_requires_idempotency_key(self):
         from app.modules.vaccinations.router import router

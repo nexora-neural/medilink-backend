@@ -56,6 +56,8 @@ class MeasurementRoute(APIRoute):
             except AuthenticationError:
                 raise
             except MeasurementError as exc:
+                if exc.concealed_denial:
+                    request.state.audit_access_denied = True
                 status, code, message = exc.status, exc.code, str(exc)
             except RequestValidationError as exc:
                 malformed = any(error["type"] == "json_invalid" for error in exc.errors())

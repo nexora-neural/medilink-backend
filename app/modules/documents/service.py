@@ -55,9 +55,11 @@ def _reject(
     status: int = 404,
     code: str = "RESOURCE_NOT_FOUND",
     message: str = "Document not found.",
+    *,
+    access_denied: bool = False,
 ) -> None:
     """Raise a contract-compliant document error."""
-    raise DocumentError(status, code, message)
+    raise DocumentError(status, code, message, access_denied=access_denied)
 
 
 async def _has_role(
@@ -786,15 +788,15 @@ async def upload_document(
         try:
             await db.rollback()
         except Exception:
-            logger.exception("Could not roll back failed document upload")
+            # Rollback exceptions may include SQL parameters or document context.
+            logger.error("Could not roll back failed document upload")
 
         if key is not None and not commit_started:
             try:
                 await storage.delete(key)
             except OSError:
-                logger.exception(
-                    "Could not clean up failed private document upload"
-                )
+                # Storage exceptions can contain private paths or object keys.
+                logger.error("Could not clean up failed private document upload")
 
         if key is not None and commit_started:
             logger.warning("Document upload commit outcome unknown; reconciliation required")
@@ -947,7 +949,7 @@ async def permitted_document(
 ) -> Document:
 
     if user.status not in {"active", "pending"}:
-        _reject()
+        _reject(access_denied=True)
 
     doc = await repository.document_by_id(
         db,
@@ -965,7 +967,7 @@ async def permitted_document(
 
     if not await _authorized(db, user, doc):
         # Avoid revealing document existence.
-        _reject()
+        _reject(access_denied=True)
 
     await _audit(
         db,

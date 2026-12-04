@@ -274,6 +274,9 @@ async def submit_application(
         for document_id in payload.evidence_document_ids:
             evidence = await repository.get_owned_evidence(db, document_id, user.id)
             if evidence is None:
+                owner_id = await repository.get_evidence_owner_id(db, document_id)
+                if owner_id is not None and owner_id != user.id:
+                    request.state.audit_access_denied = True
                 raise _error(request, 404, "RESOURCE_NOT_FOUND", "Verification evidence not found.")
             submitted_evidence.append(evidence)
 

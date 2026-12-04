@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.service import append_event
 from app.modules.consent import repository as consent_repository
+from app.modules.consent.models import AccessGrant
 from app.modules.consent.service import require_patient
 from app.modules.consultations import repository
 from app.modules.consultations.models import Consultation
@@ -27,6 +28,13 @@ from app.modules.identity.authorization import (
     require_verified_professional,
 )
 from app.modules.identity.models import User
+
+
+class ConcealedConsultationAccessDenied(HTTPException):
+    """A foreign grant or consultation concealed as a missing resource."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=404, detail=detail)
 
 
 async def list_patient_queue(
@@ -85,6 +93,10 @@ async def start_consultation(
     )
 
     if grant is None:
+        existing = await db.get(AccessGrant, body.grant_id)
+        owner_id = getattr(existing, "professional_user_id", None)
+        if owner_id is not None and owner_id != actor.id:
+            raise ConcealedConsultationAccessDenied("Access grant was not found.")
         raise HTTPException(
             status_code=404,
             detail="Access grant was not found.",
@@ -175,6 +187,10 @@ async def end_consultation(
     )
 
     if existing is None:
+        row = await db.get(Consultation, consultation_id)
+        owner_id = getattr(row, "doctor_user_id", None)
+        if owner_id is not None and owner_id != actor.id:
+            raise ConcealedConsultationAccessDenied("Consultation was not found.")
         raise HTTPException(
             status_code=404,
             detail="Consultation was not found.",
