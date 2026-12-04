@@ -42,7 +42,23 @@ patient-owned and audited by the profile route.
 `medication_in_app: false` suppresses new in-app dose reminder rows. It does
 not delete existing notifications or alter schedules, occurrences, dose
 statuses, or adherence records. When a preference has never been set, the
-worker keeps the existing enabled behavior. `vaccination_in_app` remains
-stored through the profile contract; this backend base does not yet contain a
-vaccine reminder producer. In-app notifications do not promise delivery while
-a browser is closed or device push delivery.
+worker keeps the existing enabled behavior. `vaccination_in_app: false`
+suppresses new vaccination due notifications. In-app notifications do not promise
+delivery while a browser is closed or device push delivery.
+
+## Scheduled and report notifications
+
+- `dose_reminder` uses the latest active medication schedule, active issued
+  prescription and medication preference. The worker sends a scheduled or
+  snoozed reminder only within 15 minutes of its target. Occurrence history and
+  status still catch up after downtime.
+- `vaccination_due` is emitted for an active record with an explicitly recorded
+  `next_dose_on` matching the current date in `Asia/Colombo`. Each correction
+  lineage and due date can notify once. Unknown, past and superseded dates are
+  skipped. A notification links to the active version at delivery time.
+- `report_accepted` is written when a report version is published. The same
+  transaction creates the report and its notification, with a unique key per
+  version. The profile preference fields currently cover medication and
+  vaccination reminders.
+
+See the [reminder worker setup](../reminder-workers.md) for local operation.

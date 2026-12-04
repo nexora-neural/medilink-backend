@@ -49,7 +49,7 @@ app/
 │   ├── integrations/
 │   └── fhir/
 ├── services/                  # Shared services such as private file storage
-└── workers/                   # Background task placeholders
+└── workers/                   # Background tasks and worker entry points
 ```
 
 Each feature should contain only the layers it needs. A typical feature can use:
@@ -107,6 +107,10 @@ Prerequisites: Python 3.13.13, PostgreSQL 18, and Git.
 4. Open the local API documentation at `http://127.0.0.1:8000/docs`. The `/health` route checks the API process; `/health/database` checks the database. The database check is also available under `/api/v1/health/database` because the API router is versioned.
 
 `requirements-dev.lock` installs the exact runtime dependency set plus Ruff 0.17.3. `requirements.lock` contains the runtime dependency set only.
+
+## Reminder workers
+
+See [reminder worker setup](docs/reminder-workers.md) for PostgreSQL, Redis, Celery Beat and in-app notifications.
 
 ## Database table setup
 

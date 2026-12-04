@@ -4,11 +4,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.service import append_event
+from app.modules.identity.models import User
 from app.modules.medication.enum import DoseStatus, ScheduleStatus
 from app.modules.medication.models import (
     DoseOccurrence,
@@ -18,10 +19,12 @@ from app.modules.medication.models import (
     ScheduleTime,
 )
 from app.modules.notifications.models import Notification
+from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.profiles.models import PatientProfile
 
 REMINDER_HORIZON = timedelta(hours=24)
 MAX_CATCH_UP_DAYS = 31
+REMINDER_GRACE = timedelta(minutes=15)
 
 
 def _local_instant(day: date, at: time, zone: ZoneInfo) -> datetime | None:
@@ -41,13 +44,18 @@ async def _deliver_due_reminders(session: AsyncSession, schedule, now, active_si
         .correlate(DoseOccurrence)
         .exists()
     )
+    fresh_since = now - REMINDER_GRACE
     conditions = [
         DoseOccurrence.schedule_id == schedule.id,
         DoseOccurrence.status.in_([DoseStatus.DUE, DoseStatus.UNREPORTED]),
         DoseOccurrence.scheduled_for >= schedule.starts_at,
         DoseOccurrence.scheduled_for <= now,
         ~has_log,
-        (DoseOccurrence.snoozed_until.is_(None)) | (DoseOccurrence.snoozed_until <= now),
+        or_(
+            DoseOccurrence.snoozed_until.is_(None)
+            & (DoseOccurrence.scheduled_for >= max(fresh_since, active_since)),
+            DoseOccurrence.snoozed_until.between(fresh_since, now),
+        ),
     ]
     if schedule.ends_at is not None:
         conditions.append(DoseOccurrence.scheduled_for < schedule.ends_at)
@@ -62,10 +70,6 @@ async def _deliver_due_reminders(session: AsyncSession, schedule, now, active_si
     delivered = 0
     for occurrence in rows:
         snooze_time = occurrence.snoozed_until
-        # Resume must not create a delayed notification for an old, unanswered
-        # dose that occurred while the schedule was paused.
-        if snooze_time is None and occurrence.scheduled_for < active_since:
-            continue
         if snooze_time is None and await session.scalar(
             select(Notification.id)
             .where(
@@ -122,7 +126,13 @@ async def process_active_schedules(
     schedules = (
         await session.scalars(
             select(MedicationSchedule)
+            .join(PrescriptionItem, PrescriptionItem.id == MedicationSchedule.prescription_item_id)
+            .join(Prescription, Prescription.id == PrescriptionItem.prescription_id)
+            .join(User, User.id == MedicationSchedule.patient_user_id)
             .where(
+                Prescription.status == "active",
+                Prescription.issued_at.is_not(None),
+                User.status == "active",
                 MedicationSchedule.status == ScheduleStatus.ACTIVE,
                 MedicationSchedule.starts_at <= horizon,
             )
@@ -131,7 +141,8 @@ async def process_active_schedules(
                 MedicationSchedule.id,
             )
             .limit(batch_size)
-            .with_for_update(skip_locked=True)
+            .with_for_update(of=MedicationSchedule, skip_locked=True)
+            .execution_options(populate_existing=True)
         )
     ).all()
 
@@ -230,7 +241,12 @@ async def process_active_schedules(
         )
         if active_since is None or active_since < schedule.confirmed_at:
             active_since = schedule.confirmed_at
-        profile = await session.get(PatientProfile, schedule.patient_user_id)
+        profile = await session.get(
+            PatientProfile,
+            schedule.patient_user_id,
+            populate_existing=True,
+            with_for_update={"read": True},
+        )
         preferences = (
             profile.notification_preferences
             if profile is not None and isinstance(profile.notification_preferences, dict)
