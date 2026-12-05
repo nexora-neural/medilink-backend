@@ -16,6 +16,7 @@ from app.modules.vaccinations.due_worker import (
     current_vaccination_due_date,
     drain_due_vaccinations,
 )
+from app.workers import health
 
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 10
@@ -46,9 +47,19 @@ app.conf.update(
 )
 
 
-async def _run_pass(process: Callable[[], Awaitable[None]]) -> None:
+async def _run_pass(process: Callable[[], Awaitable[None]], kind: str) -> None:
     try:
-        await process()
+        try:
+            await process()
+        except Exception:
+            try:
+                async with async_session.begin() as session:
+                    await health.record(session, kind, False)
+            except Exception:
+                pass  # An unavailable database is detected by stale evidence.
+            raise
+        async with async_session.begin() as session:
+            await health.record(session, kind, True)
     finally:
         # Each task runs its own event loop. Close pooled connections on that loop.
         await close_db()
@@ -75,10 +86,11 @@ def _execute(
     task,
     process: Callable[[], Awaitable[None]],
     *,
+    kind: str,
     retry_kwargs: dict[str, str] | None = None,
 ) -> None:
     try:
-        asyncio.run(_run_pass(process))
+        asyncio.run(_run_pass(process, kind))
     except (DBAPIError, OSError) as error:
         transient = (
             isinstance(error, OSError | OperationalError)
@@ -92,11 +104,16 @@ def _execute(
 
 @app.task(bind=True, name="medilink.reminders.process_doses", max_retries=MAX_RETRIES)
 def process_doses(self) -> None:
-    _execute(self, _process_doses)
+    _execute(self, _process_doses, kind="doses")
 
 
 @app.task(bind=True, name="medilink.reminders.process_vaccinations", max_retries=MAX_RETRIES)
 def process_vaccinations(self, due_on: str | None = None) -> None:
     # Celery serializes this date into the retry so a new worker can resume it.
     retry_kwargs = {"due_on": due_on} if due_on is not None else {}
-    _execute(self, partial(_process_vaccinations, retry_kwargs), retry_kwargs=retry_kwargs)
+    _execute(
+        self,
+        partial(_process_vaccinations, retry_kwargs),
+        kind="vaccinations",
+        retry_kwargs=retry_kwargs,
+    )
