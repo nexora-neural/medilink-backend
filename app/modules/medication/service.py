@@ -83,10 +83,13 @@ async def active_roles(session, actor_id):
 
 async def patient_actor(session, actor_id, patient_id):
     roles = await active_roles(session, actor_id)
+
     if actor_id != patient_id:
-        missing()
+        raise ConcealedMedicationAccessDenied()
+
     if "patient" not in roles:
         error(403, "ACCESS_DENIED", "A current Patient role is required.")
+
     if await session.get(PatientProfile, patient_id) is None:
         missing()
 
@@ -98,7 +101,8 @@ async def read_access(session, actor, patient_id):
             missing()
         return
     if "doctor" not in roles:
-        missing()
+        raise ConcealedMedicationAccessDenied()
+
     await require_verified_professional(session, actor, "doctor")
     profile = await session.scalar(
         select(ProfessionalProfile.user_id)
@@ -391,13 +395,25 @@ async def create_schedule(session, actor, patient_id, payload, request_id):
 
 async def owned_context(session, schedule_id, actor_id):
     await patient_actor(session, actor_id, actor_id)
+
     # Read ownership without locking, then acquire parent/item locks consistently.
     existing = await session.get(MedicationSchedule, schedule_id)
-    if existing is None or existing.patient_user_id != actor_id:
+
+    if existing is None:
         missing()
-    context = await repository.lock_item_context(session, existing.prescription_item_id, actor_id)
+
+    if existing.patient_user_id != actor_id:
+        raise ConcealedMedicationAccessDenied()
+
+    context = await repository.lock_item_context(
+        session,
+        existing.prescription_item_id,
+        actor_id,
+    )
+
     if context is None:
         missing()
+
     schedule = await repository.lock_schedule(session, schedule_id)
     return schedule, context[0], context[1]
 

@@ -17,7 +17,7 @@ from app.core.rate_limits import (
     rate_limit_unavailable_handler,
 )
 from app.database import models as _models  # noqa: F401 - register ORM metadata
-from app.database.session import check_database_connection, close_db, init_db
+from app.database.session import close_db, init_db
 from app.modules.audit.service import RequestAuditUnavailable, record_api_request
 from app.modules.documents.errors import (
     DocumentError,
@@ -227,9 +227,3 @@ async def health_check() -> dict[str, str]:
     """Return API process health without exposing configuration or secrets."""
     return {"status": "ok"}
 
-
-@app.get("/health/database", tags=["health"])
-async def database_health_check() -> dict[str, str]:
-    """Check database connectivity without returning connection details."""
-    await check_database_connection()
-    return {"database": "ok"}
