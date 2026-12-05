@@ -40,12 +40,16 @@ class MedicationScheduleError(Exception):
         self.status, self.code, self.message = status, code, message
         super().__init__(message)
 
-
 class ConcealedMedicationAccessDenied(MedicationScheduleError):
-    """An access denial with the same public response as a missing resource."""
+    """Conceal foreign medication access as a not-found response."""
 
     def __init__(self):
-        super().__init__(404, "RESOURCE_NOT_FOUND", "Medication resource was not found.")
+        super().__init__(
+            404,
+            "RESOURCE_NOT_FOUND",
+            "Medication resource was not found.",
+        )
+        self.access_denied = True
 
 
 def error(status, code, message):
@@ -80,7 +84,7 @@ async def active_roles(session, actor_id):
 async def patient_actor(session, actor_id, patient_id):
     roles = await active_roles(session, actor_id)
     if actor_id != patient_id:
-        raise ConcealedMedicationAccessDenied()
+        missing()
     if "patient" not in roles:
         error(403, "ACCESS_DENIED", "A current Patient role is required.")
     if await session.get(PatientProfile, patient_id) is None:
@@ -94,7 +98,7 @@ async def read_access(session, actor, patient_id):
             missing()
         return
     if "doctor" not in roles:
-        raise ConcealedMedicationAccessDenied()
+        missing()
     await require_verified_professional(session, actor, "doctor")
     profile = await session.scalar(
         select(ProfessionalProfile.user_id)
@@ -152,7 +156,7 @@ async def read_access(session, actor, patient_id):
             if patient_status != "active":
                 error(403, "ACCOUNT_INACTIVE", "Patient account is inactive.")
             return
-    raise ConcealedMedicationAccessDenied()
+    missing()
 
 
 def validate_course(item, prescription, payload, now):
@@ -310,28 +314,48 @@ async def snooze_occurrence(session, actor, occurrence_id, payload: SnoozeInput,
         raise
 
 
+
 async def create_schedule(session, actor, patient_id, payload, request_id):
     try:
         await patient_actor(session, actor.id, patient_id)
+
         context = await repository.lock_item_context(
-            session, payload.prescription_item_id, patient_id
+            session,
+            payload.prescription_item_id,
+            patient_id,
         )
+
         if context is None:
-            owner_id = await repository.get_prescription_item_patient_id(
-                session, payload.prescription_item_id
+            actual_patient_id = (
+                await repository.get_prescription_item_patient_id(
+                    session,
+                    payload.prescription_item_id,
+                )
             )
-            if owner_id is not None and owner_id != patient_id:
+
+            if actual_patient_id is not None and actual_patient_id != patient_id:
                 raise ConcealedMedicationAccessDenied()
+
             missing()
+
         item, prescription = context
+
         now = await session.scalar(select(func.clock_timestamp()))
+
         validate_course(item, prescription, payload, now)
+
         if await repository.overlapping_schedule(
-            session, item.id, payload.starts_at, payload.ends_at
+            session,
+            item.id,
+            payload.starts_at,
+            payload.ends_at,
         ):
             error(
-                409, "INVALID_STATE", "A schedule already covers this prescription item and period."
+                409,
+                "INVALID_STATE",
+                "A schedule already covers this prescription item and period.",
             )
+
         row = await repository.create_schedule(
             session,
             prescription_item_id=item.id,
@@ -342,7 +366,9 @@ async def create_schedule(session, actor, patient_id, payload, request_id):
             confirmed_at=now,
             times=[time.fromisoformat(v) for v in payload.times],
         )
+
         result = await detail(session, row, prescription.source)
+
         await append_event(
             session,
             action="medication_schedule.confirmed",
@@ -353,21 +379,22 @@ async def create_schedule(session, actor, patient_id, payload, request_id):
             request_id=request_id,
             metadata={"source": prescription.source},
         )
+
         await session.commit()
         return result
+
     except Exception:
         await session.rollback()
         raise
+
 
 
 async def owned_context(session, schedule_id, actor_id):
     await patient_actor(session, actor_id, actor_id)
     # Read ownership without locking, then acquire parent/item locks consistently.
     existing = await session.get(MedicationSchedule, schedule_id)
-    if existing is None:
+    if existing is None or existing.patient_user_id != actor_id:
         missing()
-    if existing.patient_user_id != actor_id:
-        raise ConcealedMedicationAccessDenied()
     context = await repository.lock_item_context(session, existing.prescription_item_id, actor_id)
     if context is None:
         missing()
@@ -663,32 +690,57 @@ async def get_adherence(session, actor, patient_id, query, request_id):
             .correlate(DoseOccurrence)
             .scalar_subquery()
         )
-        counts = (
-            await session.execute(
-                select(current_response, func.count(DoseOccurrence.id))
-                .select_from(DoseOccurrence)
-                .join(MedicationSchedule, MedicationSchedule.id == DoseOccurrence.schedule_id)
-                .join(
-                    PrescriptionItem,
-                    PrescriptionItem.id == MedicationSchedule.prescription_item_id,
-                )
-                .where(
-                    MedicationSchedule.patient_user_id == patient_id,
-                    PrescriptionItem.is_prn.is_(False),
-                    DoseOccurrence.status != DoseStatus.CANCELLED,
-                    DoseOccurrence.scheduled_for >= query.from_,
-                    DoseOccurrence.scheduled_for < query.to,
-                    DoseOccurrence.scheduled_for < now,
-                )
-                .group_by(current_response)
+        eligible_query = (
+            select(
+                DoseOccurrence.id.label("id"),
+                DoseOccurrence.scheduled_for.label("scheduled_for"),
+                PrescriptionItem.medicine_name_snapshot.label("medicine"),
+                current_response.label("response"),
             )
-        ).all()
-        counts_by_response = {
-            str(response): count for response, count in counts if response is not None
-        }
-        taken = counts_by_response.get("taken", 0)
-        skipped = counts_by_response.get("skipped", 0)
-        unreported = sum(count for response, count in counts if response is None)
+            .select_from(DoseOccurrence)
+            .join(MedicationSchedule, MedicationSchedule.id == DoseOccurrence.schedule_id)
+            .join(PrescriptionItem, PrescriptionItem.id == MedicationSchedule.prescription_item_id)
+            .where(
+                MedicationSchedule.patient_user_id == patient_id,
+                PrescriptionItem.is_prn.is_(False),
+                DoseOccurrence.status != DoseStatus.CANCELLED,
+                DoseOccurrence.scheduled_for >= query.from_,
+                DoseOccurrence.scheduled_for < query.to,
+                DoseOccurrence.scheduled_for < now,
+            )
+            .subquery()
+        )
+        doses = None
+        if query.include_doses:
+            # Window totals cover the entire eligible set before LIMIT. A single
+            # SQL statement keeps the dose preview and totals consistent.
+            response = eligible_query.c.response
+            rows = (await session.execute(
+                select(
+                    eligible_query,
+                    func.count().filter(response == "taken").over().label("taken"),
+                    func.count().filter(response == "skipped").over().label("skipped"),
+                    func.count().filter(response.is_(None)).over().label("unreported"),
+                )
+                .order_by(eligible_query.c.scheduled_for.desc(), eligible_query.c.id.desc())
+                .limit(100)
+            )).all()
+            taken, skipped, unreported = (
+                (rows[0].taken, rows[0].skipped, rows[0].unreported) if rows else (0, 0, 0)
+            )
+            doses = [dict(id=row.id, scheduled_for=row.scheduled_for,
+                          medicine=row.medicine, response=row.response or "unreported")
+                     for row in rows]
+        else:
+            counts = (await session.execute(
+                select(eligible_query.c.response, func.count())
+                .group_by(eligible_query.c.response)
+            )).all()
+            counts_by_response = {str(response): count for response, count in counts
+                                  if response is not None}
+            taken = counts_by_response.get("taken", 0)
+            skipped = counts_by_response.get("skipped", 0)
+            unreported = sum(count for response, count in counts if response is None)
         eligible = taken + skipped + unreported
         result = AdherenceRead(
             period_from=query.from_,
@@ -698,6 +750,7 @@ async def get_adherence(session, actor, patient_id, query, request_id):
             unreported=unreported,
             eligible=eligible,
             percentage=(taken * 100.0 / eligible if eligible else None),
+            doses=doses,
         )
         await append_event(
             session,

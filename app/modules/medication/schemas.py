@@ -223,12 +223,20 @@ class AdherenceQuery(BaseModel):
 
     from_: AwareDatetime = Field(alias="from")
     to: AwareDatetime
+    include_doses: bool = False
 
     @model_validator(mode="after")
     def validate_period(self):
         if self.from_ >= self.to:
             raise ValueError("from must be earlier than to.")
         return self
+
+
+class AdherenceDoseRead(BaseModel):
+    id: UUID
+    scheduled_for: AwareDatetime
+    medicine: str
+    response: Literal["taken", "skipped", "unreported"]
 
 
 class AdherenceRead(BaseModel):
@@ -240,3 +248,4 @@ class AdherenceRead(BaseModel):
     eligible: int
     percentage: float | None
     label: Literal["Patient-reported adherence"] = "Patient-reported adherence"
+    doses: list[AdherenceDoseRead] | None = None
