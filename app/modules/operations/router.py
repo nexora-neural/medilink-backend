@@ -23,6 +23,7 @@ from app.modules.operations.schemas import (
     ReasonInput,
 )
 from app.modules.profiles.route import ProfileRoute
+from app.workers import health as reminder_health
 
 router = APIRouter(
     tags=["Operations and activity"],
@@ -55,6 +56,13 @@ def queries(request, allowed):
 async def get_operations(request: Request, db: DB, actor: Actor):
     queries(request, set())
     return await service.summary(db, actor)
+
+
+@router.get("/admin/operations/reminder-health")
+async def get_reminder_health(request: Request, db: DB, actor: Actor):
+    queries(request, set())
+    await service.require_admin(db, actor)
+    return await reminder_health.status(db)
 
 
 @router.get("/admin/jobs", response_model=JobStatusPage)
