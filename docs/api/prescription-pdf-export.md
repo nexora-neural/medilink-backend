@@ -40,7 +40,13 @@ lifecycle status, version, linked review history, and all prescription item
 fields. Patient-added evidence is identified as patient-supplied and is not
 labelled as a doctor-issued prescription.
 
-## Current text-rendering limitation
+## Text rendering
+
+Text wraps using the measured WinAnsi widths of the Helvetica and Helvetica-Bold
+PDF fonts, with the available width calculated from the page margins and each
+field's indentation. Long unbroken values are split at glyph boundaries so
+their text remains inside the printable area. Explicit line breaks and blank
+lines are retained.
 
 The PDF uses the standard WinAnsi Helvetica font without a vendored Unicode font
 asset. Characters outside WinAnsi are preserved as explicit notation such as
