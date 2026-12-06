@@ -1,5 +1,5 @@
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from httpx import ASGITransport, AsyncClient
 
@@ -41,7 +41,7 @@ class HealthApiTests(IsolatedAsyncioTestCase):
         synthetic_check.assert_awaited_once_with()
         audit_request.assert_awaited_once()
 
-    async def test_database_health_returns_success_and_records_audit(self):
+    async def test_database_health_success_records_audit_and_request_id(self):
         synthetic_check = synthetic_database_check()
 
         with (
@@ -59,5 +59,30 @@ class HealthApiTests(IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"database": "ok"})
+        self.assertTrue(response.headers.get("x-request-id"))
         synthetic_check.assert_awaited_once_with()
+        audit_request.assert_awaited_once()
+
+    async def test_database_health_returns_safe_failure_with_request_id(self):
+        failed_check = AsyncMock(side_effect=RuntimeError("synthetic database secret"))
+
+        with (
+            patch("app.api.router.check_database_connection", failed_check),
+            patch("app.main.record_api_request") as audit_request,
+        ):
+            response = await self.request("/api/v1/health/database")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.json(),
+            {
+                "code": "INTERNAL_ERROR",
+                "message": "Internal server error.",
+                "field_errors": {},
+                "request_id": response.headers["x-request-id"],
+            },
+        )
+        self.assertNotIn("synthetic database secret", response.text)
+        self.assertTrue(response.headers.get("x-request-id"))
+        failed_check.assert_awaited_once_with()
         audit_request.assert_awaited_once()

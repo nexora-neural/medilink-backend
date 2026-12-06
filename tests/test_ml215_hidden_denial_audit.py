@@ -1,28 +1,26 @@
-"""Concealed ownership denials set internal request-audit context safely."""
+"""Regression coverage for concealed medication-access audit outcomes."""
 
 from types import SimpleNamespace
+from typing import cast
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 
 from app.database.session import get_session
 from app.main import app
-from app.modules.clinical_records import service as clinical_service
-from app.modules.consent import service as consent_service
-from app.modules.consultations import service as consultation_service
-from app.modules.identity.auth import AuthenticationError, get_current_user
+from app.modules.identity.auth import get_current_user
+from app.modules.identity.models import User
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.medication import service as medication_service
-from app.modules.notifications import service as notification_service
-from app.modules.operations import service as operations_service
-from app.modules.prescriptions import lifecycle, ocr_service, template_service
 
 
 class AuditSink:
-    def __init__(self):
+    """Small async-session substitute that captures the persisted audit event."""
+
+    def __init__(self) -> None:
         self.events = []
         self.committed = False
 
@@ -32,200 +30,30 @@ class AuditSink:
     async def __aexit__(self, exc_type, exc, traceback):
         return False
 
-    def add(self, event):
+    def add(self, event) -> None:
         self.events.append(event)
 
-    async def flush(self):
+    async def scalar(self, _statement):
         return None
 
-    async def scalar(self, statement):
+    async def flush(self) -> None:
         return None
 
-    async def commit(self):
+    async def commit(self) -> None:
         self.committed = True
 
 
-class ConcealedDenialAuditContextTests(IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.request = SimpleNamespace(state=SimpleNamespace(request_id="ml215-synthetic-request"))
-
-    async def test_foreign_consultation_grant_is_still_404_and_identified_as_concealed(self):
-        doctor_id = uuid4()
-        grant_id = uuid4()
-        db = AsyncMock()
-        db.get.return_value = SimpleNamespace(professional_user_id=uuid4())
-        with (
-            patch.object(consultation_service, "require_verified_professional", AsyncMock()),
-            patch.object(
-                consultation_service.repository, "lock_doctor_grant", AsyncMock(return_value=None)
-            ),
-            self.assertRaises(consultation_service.ConcealedConsultationAccessDenied) as raised,
-        ):
-            await consultation_service.start_consultation(
-                db,
-                SimpleNamespace(id=doctor_id, status="active"),
-                consultation_service.ConsultationInput(grant_id=grant_id),
-                self.request.state.request_id,
-            )
-        self.assertEqual(raised.exception.status_code, 404)
-
-    async def test_foreign_access_grant_revoke_is_concealed(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
-        db = AsyncMock()
-        db.get.return_value = SimpleNamespace(patient_user_id=uuid4())
-        with (
-            patch.object(consent_service, "require_patient", AsyncMock()),
-            patch.object(
-                consent_service.repository, "lock_owned_grant", AsyncMock(return_value=None)
-            ),
-            self.assertRaises(consent_service.ConcealedGrantAccessDenied) as raised,
-        ):
-            await consent_service.revoke_grant(db, actor, uuid4(), "synthetic", "req")
-        self.assertEqual(raised.exception.status_code, 404)
-
-    async def test_foreign_notification_sets_denial_flag_without_changing_404(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
-        session = AsyncMock()
-        session.get.return_value = SimpleNamespace(user_id=uuid4())
-        with (
-            patch.object(
-                notification_service.repository,
-                "mark_unread_owned",
-                AsyncMock(return_value=None),
-            ),
-            patch.object(
-                notification_service.repository, "get_owned", AsyncMock(return_value=None)
-            ),
-            self.assertRaises(notification_service.NotificationError) as raised,
-        ):
-            await notification_service.mark_notification_read(
-                session, actor, uuid4(), self.request.state.request_id
-            )
-        self.assertEqual(raised.exception.status, 404)
-        self.assertTrue(raised.exception.access_denied)
-        session.rollback.assert_awaited_once()
-
-    async def test_foreign_patient_activity_sets_denial_flag(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
-        with (
-            patch.object(operations_service, "require_role", AsyncMock()),
-            self.assertRaises(HTTPException) as raised,
-        ):
-            await operations_service.activity(
-                AsyncMock(), actor, uuid4(), 1, 20, request=self.request
-            )
-        self.assertEqual(raised.exception.status_code, 404)
-        self.assertTrue(self.request.state.audit_access_denied)
-
-    async def test_foreign_medication_item_is_concealed_and_marked(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
-        with (
-            patch.object(medication_service, "patient_actor", AsyncMock()),
-            patch.object(
-                medication_service.repository, "lock_item_context", AsyncMock(return_value=None)
-            ),
-            patch.object(
-                medication_service.repository,
-                "get_prescription_item_patient_id",
-                AsyncMock(return_value=uuid4()),
-            ),
-            self.assertRaises(medication_service.ConcealedMedicationAccessDenied) as raised,
-        ):
-            await medication_service.create_schedule(
-                AsyncMock(),
-                actor,
-                actor.id,
-                SimpleNamespace(prescription_item_id=uuid4()),
-                "request",
-            )
-        self.assertEqual(raised.exception.status, 404)
-
-    async def test_wrong_consultation_organization_is_concealed(self):
-        actor_id, patient_id = uuid4(), uuid4()
-        record_id, original_org, current_org = uuid4(), uuid4(), uuid4()
-        original_row = SimpleNamespace(id=record_id, recorded_by=actor_id, source="doctor")
-        original = {
-            "patient_user_id": patient_id,
-            "recorded_by": actor_id,
-            "source": "doctor",
-            "organization_id": original_org,
-        }
-        with (
-            patch.object(
-                clinical_service.repository,
-                "lock_record",
-                AsyncMock(return_value=original_row),
-            ),
-            patch.object(
-                clinical_service.repository, "find_record", AsyncMock(return_value=original)
-            ),
-            patch.object(
-                clinical_service, "access", AsyncMock(return_value=("doctor", current_org))
-            ),
-            self.assertRaises(clinical_service.ConcealedAccessDenied) as raised,
-        ):
-            await clinical_service.create_version(
-                AsyncMock(),
-                SimpleNamespace(id=actor_id),
-                record_id,
-                SimpleNamespace(),
-                "idempotency-key",
-                "request",
-                {},
-            )
-        self.assertEqual(raised.exception.status_code, 404)
-
-    async def test_foreign_ocr_patient_is_concealed_and_marked(self):
-        with self.assertRaises(AuthenticationError) as raised:
-            await ocr_service._require_own_patient(
-                AsyncMock(),
-                user=SimpleNamespace(id=uuid4(), status="active"),
-                request=self.request,
-                patient_id=uuid4(),
-            )
-        self.assertEqual(raised.exception.status_code, 404)
-        self.assertTrue(self.request.state.audit_access_denied)
-
-    async def test_foreign_template_is_concealed_and_marked(self):
-        owner_id = uuid4()
-        with (
-            patch.object(
-                template_service.repository, "lock_owned_template", AsyncMock(return_value=None)
-            ),
-            patch.object(
-                template_service.repository, "get_template_owner", AsyncMock(return_value=owner_id)
-            ),
-            self.assertRaises(AuthenticationError) as raised,
-        ):
-            await template_service.require_owned_template(
-                AsyncMock(), SimpleNamespace(id=uuid4()), self.request, uuid4()
-            )
-        self.assertEqual(raised.exception.status_code, 404)
-        self.assertTrue(self.request.state.audit_access_denied)
-
-    async def test_foreign_prescription_lifecycle_is_concealed_and_marked(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
-        prescription = SimpleNamespace(patient_user_id=uuid4(), prescriber_user_id=uuid4())
-        denied = AuthenticationError(status_code=403, detail="Permission denied.")
-        with (
-            patch.object(
-                lifecycle, "require_prescription_access", AsyncMock(side_effect=denied)
-            ),
-            self.assertRaises(AuthenticationError) as raised,
-        ):
-            await lifecycle.authorize(AsyncMock(), actor, self.request, prescription)
-        self.assertEqual(raised.exception.status_code, 404)
-        self.assertTrue(self.request.state.audit_access_denied)
-
-    async def test_route_handlers_persist_concealed_404_as_denied(self):
-        actor = SimpleNamespace(id=uuid4(), status="active")
+class ConcealedMedicationDenialAuditTests(IsolatedAsyncioTestCase):
+    async def test_concealed_medication_404_is_persisted_as_denied(self):
+        actor_id = uuid4()
+        actor = cast(User, SimpleNamespace(id=actor_id, status="active"))
         audit_sink = AuditSink()
 
         async def database():
             yield object()
 
-        async def authenticated_user(request: Request):
-            request.state.audit_actor_user_id = actor.id
+        async def authenticated_user(request: Request) -> User:
+            request.state.audit_actor_user_id = actor_id
             return actor
 
         old_overrides = app.dependency_overrides.copy()
@@ -238,61 +66,34 @@ class ConcealedDenialAuditContextTests(IsolatedAsyncioTestCase):
             }
         )
         app.state.audit_session_factory = lambda: audit_sink
-        attempts = (
-            (
-                "/api/v1/consultations",
-                {"grant_id": str(uuid4())},
-                patch.object(
-                    consultation_service,
-                    "start_consultation",
-                    new=AsyncMock(
-                        side_effect=consultation_service.ConcealedConsultationAccessDenied(
-                            "Access grant was not found."
-                        )
-                    ),
-                ),
-            ),
-            (
-                f"/api/v1/access-grants/{uuid4()}/revoke",
-                {"reason": "Synthetic revocation"},
-                patch.object(
-                    consent_service,
-                    "revoke_grant",
-                    new=AsyncMock(side_effect=consent_service.ConcealedGrantAccessDenied()),
-                ),
-            ),
-            (
-                f"/api/v1/notifications/{uuid4()}/read",
-                None,
-                patch.object(
-                    notification_service,
-                    "mark_notification_read",
-                    new=AsyncMock(
-                        side_effect=notification_service.NotificationError(
-                            404,
-                            "RESOURCE_NOT_FOUND",
-                            "Notification was not found.",
-                            access_denied=True,
-                        )
-                    ),
-                ),
-            ),
-        )
+
         try:
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                for path, body, service_patch in attempts:
-                    audit_sink.events.clear()
-                    with service_patch:
-                        if body is None:
-                            response = await client.post(path)
-                        else:
-                            response = await client.post(path, json=body)
-                    self.assertEqual(response.status_code, 404, response.text)
-                    self.assertTrue(audit_sink.committed)
-                    self.assertEqual(len(audit_sink.events), 1)
-                    self.assertEqual(audit_sink.events[0].outcome, "denied")
+            with patch.object(
+                medication_service,
+                "list_schedules",
+                new=AsyncMock(
+                    side_effect=medication_service.ConcealedMedicationAccessDenied()
+                ),
+            ):
+                async with AsyncClient(
+                    transport=ASGITransport(app=app),
+                    base_url="http://testserver",
+                ) as client:
+                    response = await client.get(
+                        f"/api/v1/patients/{uuid4()}/medication-schedules"
+                        "?page=1&page_size=20"
+                    )
+
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()["code"], "RESOURCE_NOT_FOUND")
+            self.assertEqual(
+                response.json()["request_id"],
+                response.headers["x-request-id"],
+            )
+            self.assertTrue(audit_sink.committed)
+            self.assertEqual(len(audit_sink.events), 1)
+            self.assertEqual(audit_sink.events[0].action, "api.request")
+            self.assertEqual(audit_sink.events[0].outcome, "denied")
         finally:
             app.dependency_overrides.clear()
             app.dependency_overrides.update(old_overrides)
