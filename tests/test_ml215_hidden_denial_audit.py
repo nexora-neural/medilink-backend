@@ -1,24 +1,32 @@
 """Concealed ownership denials set internal request-audit context safely."""
 
+import os
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.database.session import get_session
+from app.database.session import RequestAuditAsyncSession, get_session
 from app.main import app
 from app.modules.clinical_records import service as clinical_service
 from app.modules.consent import service as consent_service
 from app.modules.consultations import service as consultation_service
+from app.modules.audit.models import AuditEvent
 from app.modules.identity.auth import AuthenticationError, get_current_user
+from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.medication import service as medication_service
 from app.modules.notifications import service as notification_service
 from app.modules.operations import service as operations_service
 from app.modules.prescriptions import lifecycle, ocr_service, template_service
+from app.modules.profiles.models import ProfessionalProfile
+
+ML215_TEST_DATABASE_URL = os.getenv("ML215_TEST_DATABASE_URL")
 
 
 class AuditSink:
@@ -300,3 +308,122 @@ class ConcealedDenialAuditContextTests(IsolatedAsyncioTestCase):
                 del app.state.audit_session_factory
             else:
                 app.state.audit_session_factory = old_audit_factory
+
+
+@skipUnless(ML215_TEST_DATABASE_URL, "Set ML215_TEST_DATABASE_URL to a migrated disposable database")
+class MedicationGrantDenialPostgresTests(IsolatedAsyncioTestCase):
+    """Exercise the real medication read_access path with no medication_logs grant."""
+
+    async def asyncSetUp(self):
+        self.engine = create_async_engine(ML215_TEST_DATABASE_URL, hide_parameters=True)
+        self.addAsyncCleanup(self.engine.dispose)
+        self.sessions = async_sessionmaker(
+            self.engine, class_=RequestAuditAsyncSession, expire_on_commit=False
+        )
+        self.patient_id = uuid4()
+        self.doctor_id = uuid4()
+        self.doctor_uid = f"ml215-medication-doctor-{uuid4()}"
+        self.doctor_reference = f"ML215-{uuid4()}"
+
+        async with self.sessions() as session:
+            doctor_role = await session.scalar(select(Role).where(Role.code == "doctor"))
+            if doctor_role is None:
+                doctor_role = Role(code="doctor", label="Doctor")
+                session.add(doctor_role)
+                await session.flush()
+
+            session.add_all(
+                [
+                    User(
+                        id=self.patient_id,
+                        firebase_uid=f"ml215-patient-{uuid4()}",
+                        display_name="Synthetic medication patient",
+                        status="active",
+                    ),
+                    User(
+                        id=self.doctor_id,
+                        firebase_uid=self.doctor_uid,
+                        display_name="Synthetic medication doctor",
+                        status="active",
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    UserRole(user_id=self.doctor_id, role_id=doctor_role.id),
+                    ProfessionalProfile(
+                        user_id=self.doctor_id,
+                        role="doctor",
+                        doctor_reference=self.doctor_reference,
+                        registration_number=f"REG-{uuid4()}",
+                        verification_status="approved",
+                    ),
+                ]
+            )
+            await session.commit()
+
+    async def test_doctor_without_medication_logs_grant_gets_concealed_404_and_denied_audit(self):
+        async def database(request: Request):
+            async with self.sessions() as session:
+                session.info["api_request"] = request
+                yield session
+
+        async def authenticated_doctor(
+            request: Request, session=Depends(get_session)
+        ):
+            request.state.audit_actor_user_id = self.doctor_id
+            return await session.get(User, self.doctor_id)
+
+        previous_overrides = app.dependency_overrides.copy()
+        previous_audit_factory = getattr(app.state, "audit_session_factory", None)
+        app.dependency_overrides.update(
+            {
+                get_session: database,
+                get_current_user: authenticated_doctor,
+                require_authenticated_rate_limit: lambda: None,
+            }
+        )
+        app.state.audit_session_factory = self.sessions
+
+        try:
+            with patch.object(
+                medication_service.repository,
+                "list_schedules",
+                new=AsyncMock(return_value=([], 0)),
+            ) as list_schedules:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.get(
+                        f"/api/v1/patients/{self.patient_id}/medication-schedules"
+                    )
+
+            self.assertEqual(response.status_code, 404, response.text)
+            body = response.json()
+            self.assertEqual(body["code"], "RESOURCE_NOT_FOUND")
+            self.assertEqual(body["message"], "Medication resource was not found.")
+            self.assertEqual(body["request_id"], response.headers["x-request-id"])
+            self.assertEqual(
+                set(body), {"code", "message", "field_errors", "request_id"}
+            )
+            self.assertNotIn("items", body)
+            list_schedules.assert_not_awaited()
+
+            async with self.sessions() as session:
+                event = await session.scalar(
+                    select(AuditEvent).where(
+                        AuditEvent.request_id == response.headers["x-request-id"],
+                        AuditEvent.action == "api.request",
+                    )
+                )
+            self.assertIsNotNone(event)
+            self.assertEqual(event.outcome, "denied")
+            self.assertEqual(event.actor_user_id, self.doctor_id)
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(previous_overrides)
+            if previous_audit_factory is None:
+                del app.state.audit_session_factory
+            else:
+                app.state.audit_session_factory = previous_audit_factory

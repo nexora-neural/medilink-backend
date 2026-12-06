@@ -35,6 +35,7 @@ SUBMISSIONS = "/api/v1/admin/integration-submissions"
 class IntegrationAdminAuthenticationTests(IsolatedAsyncioTestCase):
     async def test_missing_identity_is_rejected(self):
         session = AsyncMock()
+        session.scalar.return_value = None
         session_context = MagicMock()
         session_context.__aenter__ = AsyncMock(return_value=session)
         session_context.__aexit__ = AsyncMock(return_value=False)
