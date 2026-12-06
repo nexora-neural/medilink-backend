@@ -50,9 +50,11 @@ supersedes the prior one, including when multiple workers overlap. These two
 bounded records use `job_runs`, so a failed reminder pass contributes to the
 existing failed-job count and appears in the operations job list.
 
-Product must decide the warning audience, wording and placement before
-frontend PR #103 can integrate it; frontend polling, unknown/error handling and
-recovery display remain to be implemented and verified.
+The frontend health view is proposed in [frontend PR #108](https://github.com/nexora-neural/medilink-frontend/pull/108).
+It links from the admin and super-admin dashboards, displays the two jobs
+separately, refreshes every 30 seconds, and shows unavailable and recovery
+states. It also handles access denial and expired sessions. The PR remains open;
+its review reports a direct-page reload issue requiring investigation.
 
 After a restart, occurrences still catch up in batches. Dose and snooze
 notifications older than 15 minutes and vaccinations due on past calendar days

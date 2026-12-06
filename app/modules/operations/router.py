@@ -21,6 +21,7 @@ from app.modules.operations.schemas import (
     OperationalSummary,
     PatientActivityPage,
     ReasonInput,
+    ReminderHealth,
 )
 from app.modules.profiles.route import ProfileRoute
 from app.workers import health as reminder_health
@@ -58,7 +59,7 @@ async def get_operations(request: Request, db: DB, actor: Actor):
     return await service.summary(db, actor)
 
 
-@router.get("/admin/operations/reminder-health")
+@router.get("/admin/operations/reminder-health", response_model=ReminderHealth)
 async def get_reminder_health(request: Request, db: DB, actor: Actor):
     queries(request, set())
     await service.require_admin(db, actor)
