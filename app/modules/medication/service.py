@@ -160,9 +160,6 @@ async def read_access(session, actor, patient_id):
             if patient_status != "active":
                 error(403, "ACCOUNT_INACTIVE", "Patient account is inactive.")
             return
-    # No currently valid medication_logs grant is an authorization denial,
-    # not an absent resource. Keep the public 404 while preserving audit
-    # classification through ScheduleRoute.
     raise ConcealedMedicationAccessDenied()
 
 
