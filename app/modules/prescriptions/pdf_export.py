@@ -11,12 +11,12 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
-from textwrap import wrap
 from typing import Any
 from unicodedata import category
 from uuid import UUID
 
 from pypdf import PdfWriter
+from pypdf._codecs.core_font_metrics import CORE_FONT_METRICS
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 PAGE_WIDTH = 612
@@ -25,7 +25,13 @@ LEFT = 48
 RIGHT = 48
 TOP = 54
 BOTTOM = 48
-BODY_WIDTH_CHARS = 88
+_PDF_FONT_NAMES = {"F1": "Helvetica", "F2": "Helvetica-Bold"}
+_PDF_FONT_WIDTHS = {
+    font: CORE_FONT_METRICS[name].character_widths for font, name in _PDF_FONT_NAMES.items()
+}
+_PDF_FONT_FALLBACK_WIDTHS = {
+    font: max(widths.values()) for font, widths in _PDF_FONT_WIDTHS.items()
+}
 
 
 def _value(value: Any) -> str:
@@ -66,17 +72,56 @@ def _winansi_display(value: str) -> str:
     return "".join(rendered)
 
 
-def _wrap(value: str, width: int = BODY_WIDTH_CHARS) -> list[str]:
-    normalized = _winansi_display(value.replace("\r\n", "\n").replace("\r", "\n"))
+def _font_width_points(value: str, font: str, size: int) -> float:
+    """Measure display text using the same WinAnsi core-font metrics as the PDF."""
+    character_widths = _PDF_FONT_WIDTHS[font]
+    # Unsupported input has already been converted to ASCII code-point notation.
+    # The conservative fallback avoids under-measuring any unexpected glyph.
+    fallback_width = _PDF_FONT_FALLBACK_WIDTHS[font]
+    return sum(character_widths.get(character, fallback_width) for character in value) * size / 1000
+
+
+def _wrap_to_width(value: str, available_width: float, *, font: str, size: int) -> list[str]:
+    """Wrap display text by measured glyph widths without discarding whitespace."""
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
     lines: list[str] = []
-    for paragraph in normalized.split("\n"):
+    for source_paragraph in normalized.split("\n"):
+        paragraph = _winansi_display(source_paragraph)
         if not paragraph:
             lines.append("")
-        else:
-            lines.extend(
-                wrap(paragraph, width=width, break_long_words=True, break_on_hyphens=False)
-            )
+            continue
+
+        character_widths = [_font_width_points(character, font, size) for character in paragraph]
+        start = 0
+        while start < len(paragraph):
+            used_width = 0.0
+            fit_end = start
+            last_space = -1
+            for index in range(start, len(paragraph)):
+                character_width = character_widths[index]
+                if fit_end > start and used_width + character_width > available_width:
+                    break
+                if character_width > available_width:
+                    raise ValueError("Printable width is too narrow for the selected PDF font.")
+                fit_end = index + 1
+                used_width += character_width
+                if paragraph[index].isspace():
+                    last_space = index
+
+            if fit_end == len(paragraph):
+                lines.append(paragraph[start:])
+                break
+
+            break_at = last_space + 1 if last_space >= start else fit_end
+            lines.append(paragraph[start:break_at])
+            start = break_at
     return lines or [""]
+
+
+def _wrap(value: str, *, font: str, size: int, indent: int) -> list[str]:
+    """Wrap text to the printable width left after its margin and indentation."""
+    available_width = PAGE_WIDTH - LEFT - RIGHT - indent
+    return _wrap_to_width(value, available_width, font=font, size=size)
 
 
 def render_prescription_pdf(
@@ -97,7 +142,7 @@ def render_prescription_pdf(
 
     def field(label: str, value: Any, *, indent: int = 0) -> None:
         content = f"{label}: {_value(value)}"
-        lines.extend((line, "F1", 9, indent) for line in _wrap(content))
+        lines.append((content, "F1", 9, indent))
 
     lines.append(("MediLink Prescription", "F2", 18, 0))
     lines.append(("Generated from the current authorized prescription record", "F1", 9, 0))
@@ -173,6 +218,14 @@ def render_prescription_pdf(
         field("As needed (PRN)", item.is_prn, indent=12)
         field("Item created at", item.created_at, indent=12)
 
+    # Apply one width-aware pass to every dynamic and static text line before
+    # pagination so font size and indentation are both included in the limit.
+    layout_lines: list[tuple[str, str, int, int]] = []
+    for text, font, size, indent in lines:
+        layout_lines.extend(
+            (line, font, size, indent) for line in _wrap(text, font=font, size=size, indent=indent)
+        )
+
     writer = PdfWriter()
     writer.add_metadata(
         {"/Title": f"MediLink Prescription {prescription.id}", "/Producer": "MediLink"}
@@ -200,7 +253,7 @@ def render_prescription_pdf(
 
     pages: list[list[tuple[str, str, int, int]]] = [[]]
     y = PAGE_HEIGHT - TOP
-    for line in lines:
+    for line in layout_lines:
         leading = max(line[2] + 4, 13)
         if y - leading < BOTTOM:
             pages.append([])
@@ -231,8 +284,7 @@ def render_prescription_pdf(
             if text:
                 escaped_text = _pdf_text(text).decode("cp1252")
                 commands.append(
-                    f"BT /{font} {size} Tf 1 0 0 1 {LEFT + indent} {y} Tm "
-                    f"({escaped_text}) Tj ET"
+                    f"BT /{font} {size} Tf 1 0 0 1 {LEFT + indent} {y} Tm ({escaped_text}) Tj ET"
                 )
             y -= leading
         footer = f"MediLink - Page {page_number} of {len(pages)}"

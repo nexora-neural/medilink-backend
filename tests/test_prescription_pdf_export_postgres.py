@@ -4,8 +4,9 @@ import os
 import re
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from httpx import ASGITransport, AsyncClient
 from pypdf import PdfReader
+from pypdf.generic import ContentStream
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -26,6 +28,7 @@ from app.modules.identity.auth import get_current_user
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
+from app.modules.prescriptions.pdf_export import LEFT, PAGE_WIDTH, RIGHT, _font_width_points
 from app.modules.prescriptions.review_models import PrescriptionReview
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
 
@@ -42,9 +45,7 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
         if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise RuntimeError("ML171_TEST_DATABASE_URL must point to local PostgreSQL.")
         if parsed.path.removeprefix("/") != EXPECTED_DATABASE:
-            raise RuntimeError(
-                f"Refusing to run ML-171 tests outside {EXPECTED_DATABASE}."
-            )
+            raise RuntimeError(f"Refusing to run ML-171 tests outside {EXPECTED_DATABASE}.")
 
     async def asyncSetUp(self):
         self.engine = create_async_engine(URL, hide_parameters=True)
@@ -168,7 +169,7 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
                     "route": "Oral",
                     "frequency": "Twice daily",
                     "duration_days": 30,
-                    "instructions": "Take with food",
+                    "instructions": "W" * 160,
                     "quantity": "60",
                     "quantity_unit": "tablet",
                     "is_prn": False,
@@ -179,7 +180,7 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
                     "route": "Oral",
                     "frequency": "Once daily",
                     "duration_days": 10,
-                    "instructions": "Synthetic long instruction " * 25,
+                    "instructions": "Take with food. " + "Synthetic long instruction " * 25,
                     "quantity": "50",
                     "quantity_unit": "mL",
                     "is_prn": True,
@@ -248,7 +249,18 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
             )
         for actor in (self.patient, self.doctor):
             self.actor = actor
-            response = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
+            if actor is self.patient:
+                with patch("app.main.record_api_request", new=AsyncMock()) as audit_record:
+                    response = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
+                audit_record.assert_awaited_once()
+                audited_request, audited_response = audit_record.await_args.args
+                self.assertEqual(
+                    audited_request.scope["route"].path,
+                    "/prescriptions/{prescription_id}/pdf",
+                )
+                self.assertEqual(audited_response.status_code, 200)
+            else:
+                response = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.headers["content-type"], "application/pdf")
             self.assertEqual(
@@ -258,10 +270,20 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
             self.assertEqual(response.headers["cache-control"], "private, no-store")
             self.assertTrue(response.headers.get("x-request-id"))
             self.assertTrue(response.content.startswith(b"%PDF-"))
+            visual_evidence_path = os.getenv("ML274_PDF_VISUAL_EVIDENCE_PATH")
+            if visual_evidence_path and actor is self.patient:
+                Path(visual_evidence_path).write_bytes(response.content)
             reader = PdfReader(BytesIO(response.content))
             content = "\n".join(page.extract_text() or "" for page in reader.pages)
             without_page_footers = re.sub(r"MediLink - Page \d+ of \d+", "", content)
             normalized_content = " ".join(without_page_footers.split())
+            rendered_commands = [
+                str(operands[0])
+                for page in reader.pages
+                for operands, operator in ContentStream(page.get_contents(), reader).operations
+                if operator == b"Tj" and not str(operands[0]).startswith("MediLink - Page ")
+            ]
+            normalized_pdf_stream = "".join("".join(rendered_commands).split())
             for expected in (
                 "Source: doctor",
                 "Issued by: Synthetic ML-171 doctor",
@@ -286,18 +308,28 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
                     f"Route: {item.route or 'Not recorded'}",
                     f"Frequency: {item.frequency}",
                     f"Duration (days): {item.duration_days}",
-                    f"Instructions: {item.instructions}",
                     f"Quantity: {item.quantity}",
                     f"Quantity unit: {item.quantity_unit}",
                     f"As needed (PRN): {'Yes' if item.is_prn else 'No'}",
                     f"Item created at: {item.created_at.isoformat()}",
                 ):
                     self.assertIn(" ".join(expected_field.split()), normalized_content)
+                self.assertIn(
+                    "".join(f"Instructions: {item.instructions}".split()),
+                    normalized_pdf_stream,
+                )
+            self.assertIn("W" * 160, normalized_pdf_stream)
+            self.assert_pdf_text_stays_within_margins(reader)
         self.assertEqual(before, await self.snapshot_counts())
 
         self.actor = self.other_patient
-        denied = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
+        with patch("app.main.record_api_request", new=AsyncMock()) as audit_record:
+            denied = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
         self.assertEqual(denied.status_code, 404)
+        audit_record.assert_awaited_once()
+        audited_request, audited_response = audit_record.await_args.args
+        self.assertTrue(audited_request.state.audit_access_denied)
+        self.assertEqual(audited_response.status_code, 404)
         self.actor = self.unverified_doctor
         denied = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
         self.assertEqual(denied.status_code, 403)
@@ -326,6 +358,24 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
             await session.commit()
         denied = await self.request("GET", f"{self.path}/{self.prescription_id}/pdf")
         self.assertEqual(denied.status_code, 404)
+
+    def assert_pdf_text_stays_within_margins(self, reader):
+        for page in reader.pages:
+            font = "F1"
+            size = 9
+            x = LEFT
+            for operands, operator in ContentStream(page.get_contents(), reader).operations:
+                if operator == b"Tf":
+                    font = str(operands[0]).lstrip("/")
+                    size = int(operands[1])
+                elif operator == b"Tm":
+                    x = float(operands[4])
+                elif operator == b"Tj":
+                    self.assertGreaterEqual(x, LEFT)
+                    self.assertLessEqual(
+                        x + _font_width_points(str(operands[0]), font, size),
+                        PAGE_WIDTH - RIGHT + 0.01,
+                    )
 
     async def snapshot_counts(self):
         async with self.session_factory() as session:

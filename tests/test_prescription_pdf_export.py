@@ -20,7 +20,15 @@ from app.main import authentication_error_handler
 from app.modules.identity.auth import AuthenticationError, get_current_user
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.prescriptions import repository, service
-from app.modules.prescriptions.pdf_export import render_prescription_pdf
+from app.modules.prescriptions.pdf_export import (
+    LEFT,
+    PAGE_WIDTH,
+    RIGHT,
+    _font_width_points,
+    _wrap,
+    _wrap_to_width,
+    render_prescription_pdf,
+)
 from app.modules.prescriptions.router import router
 
 
@@ -143,11 +151,151 @@ class PrescriptionPdfExportTests(TestCase):
     def test_long_items_flow_across_pages_without_losing_content(self):
         reader, _ = self.render(item_count=5, long_text=True)
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        rendered_text = "".join(
+            command
+            for command in self.rendered_text_commands(reader)
+            if not command.startswith("MediLink - Page ")
+        )
 
         self.assertGreater(len(reader.pages), 1)
         self.assertIn("Synthetic medicine 5", text)
         self.assertIn("Take with food.", text)
+        self.assertEqual(rendered_text.count("Take with food."), 260 * 5)
         self.assertIn(f"Page {len(reader.pages)} of {len(reader.pages)}", text)
+        self.assert_rendered_text_stays_within_margins(reader)
+
+    def test_long_review_notes_wrap_and_preserve_following_item_content(self):
+        prescription, items, reviews, doctor_id, reviewer_id = fixture_projection(item_count=1)
+        reviews[0].notes = "Synthetic review note " * 180
+        content = render_prescription_pdf(
+            prescription,
+            items,
+            reviews,
+            issuer_name="Synthetic Doctor",
+            reviewer_names={doctor_id: "Synthetic Doctor", reviewer_id: "Synthetic Reviewer"},
+        )
+        reader = PdfReader(BytesIO(content))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        rendered_text = "".join(
+            command
+            for command in self.rendered_text_commands(reader)
+            if not command.startswith("MediLink - Page ")
+        )
+
+        self.assertGreater(len(reader.pages), 1)
+        self.assertIn("Notes:", text)
+        self.assertIn("Prescription items (1)", text)
+        self.assertIn("Synthetic medicine 1", text)
+        self.assertEqual(
+            "".join(rendered_text.split()).count("Syntheticreviewnote"),
+            180,
+        )
+        self.assert_rendered_text_stays_within_margins(reader)
+
+    def test_wide_unbroken_instruction_wraps_within_indented_printable_width(self):
+        prescription, items, reviews, doctor_id, reviewer_id = fixture_projection(item_count=1)
+        items[0].instructions = "W" * 160
+        content = render_prescription_pdf(
+            prescription,
+            items,
+            reviews,
+            issuer_name="Synthetic Doctor",
+            reviewer_names={doctor_id: "Synthetic Doctor", reviewer_id: "Synthetic Reviewer"},
+        )
+        reader = PdfReader(BytesIO(content))
+        extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
+        normalized = "".join(extracted.split())
+        available_width = PAGE_WIDTH - LEFT - RIGHT - 12
+
+        self.assertIn("W" * 160, normalized)
+        self.assertGreaterEqual(len(reader.pages), 1)
+        self.assert_rendered_text_stays_within_margins(reader)
+        wrapped = _wrap("W" * 160, font="F1", size=9, indent=12)
+        self.assertGreater(len(wrapped), 1)
+        self.assertEqual("".join(wrapped), "W" * 160)
+        self.assertTrue(
+            all(_font_width_points(line, "F1", 9) <= available_width for line in wrapped)
+        )
+
+    def test_wrap_respects_exact_font_width_and_narrower_boundary(self):
+        value = "WW"
+        exact_width = _font_width_points(value, "F2", 12)
+
+        self.assertEqual(
+            _wrap_to_width(value, exact_width, font="F2", size=12),
+            [value],
+        )
+        narrower = _wrap_to_width(value, exact_width - 0.01, font="F2", size=12)
+        self.assertEqual(narrower, ["W", "W"])
+        self.assertTrue(
+            all(_font_width_points(line, "F2", 12) <= exact_width - 0.01 for line in narrower)
+        )
+        just_wider = _wrap_to_width(value, exact_width + 0.01, font="F2", size=12)
+        self.assertEqual(just_wider, [value])
+
+    def test_wrap_measures_narrow_and_mixed_width_characters(self):
+        narrow_text = "iiiiii"
+        wide_text = "WWWWWW"
+        self.assertLess(
+            _font_width_points(narrow_text, "F1", 9),
+            _font_width_points(wide_text, "F1", 9),
+        )
+
+        value = "ii ii WWWW ii"
+        width = _font_width_points("ii ii WW", "F1", 9)
+        wrapped = _wrap_to_width(value, width, font="F1", size=9)
+
+        self.assertEqual("".join(wrapped), value)
+        self.assertTrue(all(_font_width_points(line, "F1", 9) <= width for line in wrapped))
+
+    def test_wrap_preserves_spaces_newlines_escapes_and_unicode_placeholders(self):
+        value = "  Caf\u00e9 (take) \\\\ daily  \n\nSinhala: \u0d9a"
+        wrapped = _wrap(value, font="F1", size=9, indent=12)
+
+        self.assertEqual(
+            wrapped,
+            ["  Caf\u00e9 (take) \\\\ daily  ", "", "Sinhala: [U+0D9A]"],
+        )
+        self.assertEqual(wrapped[0], "  Caf\u00e9 (take) \\\\ daily  ")
+        self.assertTrue(
+            all(
+                _font_width_points(line, "F1", 9) <= PAGE_WIDTH - LEFT - RIGHT - 12
+                for line in wrapped
+            )
+        )
+
+    def assert_rendered_text_stays_within_margins(self, reader):
+        from pypdf.generic import ContentStream
+
+        for page in reader.pages:
+            current_font = "F1"
+            current_size = 9
+            current_x = LEFT
+            operations = ContentStream(page.get_contents(), reader).operations
+            for operands, operator in operations:
+                if operator == b"Tf":
+                    current_font = str(operands[0]).lstrip("/")
+                    current_size = int(operands[1])
+                elif operator == b"Tm":
+                    current_x = float(operands[4])
+                elif operator == b"Tj":
+                    text = str(operands[0])
+                    self.assertGreaterEqual(current_x, LEFT)
+                    self.assertLessEqual(
+                        current_x + _font_width_points(text, current_font, current_size),
+                        PAGE_WIDTH - RIGHT + 0.01,
+                        text,
+                    )
+
+    def rendered_text_commands(self, reader):
+        from pypdf.generic import ContentStream
+
+        return [
+            str(operands[0])
+            for page in reader.pages
+            for operands, operator in ContentStream(page.get_contents(), reader).operations
+            if operator == b"Tj"
+        ]
 
     def test_patient_source_is_not_misrepresented_as_doctor_issued(self):
         prescription, items, reviews, _, reviewer_id = fixture_projection(item_count=1)
@@ -181,6 +329,22 @@ class PrescriptionPdfExportTests(TestCase):
         text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages)
 
         self.assertIn("[U+0D9A]", text)
+
+    def test_pdf_escaping_preserves_parentheses_backslashes_and_line_breaks(self):
+        prescription, items, reviews, doctor_id, reviewer_id = fixture_projection(item_count=1)
+        items[0].instructions = "Take (one) \\ daily\nRepeat if needed\n\nStop"
+        content = render_prescription_pdf(
+            prescription,
+            items,
+            reviews,
+            issuer_name="Synthetic Doctor",
+            reviewer_names={doctor_id: "Synthetic Doctor", reviewer_id: "Synthetic Reviewer"},
+        )
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages)
+
+        self.assertIn("Take (one) \\ daily", text)
+        self.assertIn("Repeat if needed", text)
+        self.assertIn("Stop", text)
 
 
 class PrescriptionPdfExportServiceTests(IsolatedAsyncioTestCase):
@@ -255,15 +419,11 @@ class PrescriptionPdfExportRouteTests(TestCase):
                 f"/api/v1/prescriptions/{prescription_id}/pdf?unexpected=true"
             )
 
-        operation = app.openapi()["paths"]["/api/v1/prescriptions/{prescription_id}/pdf"][
-            "get"
-        ]
+        operation = app.openapi()["paths"]["/api/v1/prescriptions/{prescription_id}/pdf"]["get"]
         contract = json.loads(
             Path("docs/reference-contract/03_OPENAPI.json").read_text(encoding="utf-8")
         )
-        contract_operation = contract["paths"]["/api/v1/prescriptions/{prescription_id}/pdf"][
-            "get"
-        ]
+        contract_operation = contract["paths"]["/api/v1/prescriptions/{prescription_id}/pdf"]["get"]
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/pdf")
         self.assertEqual(
