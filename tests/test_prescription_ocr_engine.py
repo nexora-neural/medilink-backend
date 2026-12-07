@@ -46,6 +46,26 @@ def _printed_page(
 
 
 class PrescriptionOcrParserTests(unittest.TestCase):
+    def test_product_strength_is_returned_separately_from_the_dose(self):
+        result = extract_fields(
+            "Amoxicillin 500 mg - Take 1 tablet once daily for 5 days"
+        )
+
+        item = result["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Amoxicillin")
+        self.assertEqual(item["strength"], "500 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+
+    def test_supported_strength_units_are_preserved_without_conversion(self):
+        for strength in ("0.5 g", "250 mcg", "125 ml", "10 units"):
+            with self.subTest(strength=strength):
+                result = extract_fields(
+                    f"Medicine Example {strength} - Take 1 capsule once daily"
+                )
+
+                self.assertEqual(result["items"][0]["strength"], strength)
+                self.assertEqual(result["items"][0]["dose_text"], "1 capsule")
+
     def test_compound_weight_based_dose_is_left_for_patient_review(self):
         directions = (
             "Take 1 mg/kg once a day for 5 days",
@@ -130,6 +150,7 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
                 self.assertEqual(fields["starts_on"], "2026-11-28")
                 self.assertEqual(fields["ends_on"], "2026-12-02")
                 self.assertEqual(fields["items"][0]["medicine_name_snapshot"], "Amoxicillin")
+                self.assertEqual(fields["items"][0]["strength"], "500 mg")
                 self.assertEqual(fields["items"][0]["dose_text"], "1 capsule")
                 self.assertEqual(fields["items"][0]["frequency"], "three times a day")
                 self.assertNotIn("raw_text", fields)
@@ -157,6 +178,7 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
         )
 
         self.assertEqual(result["items"][0]["dose_text"], "2 capsules")
+        self.assertEqual(result["items"][0]["strength"], "500 mg")
 
     def test_unclear_dose_is_left_for_patient_review(self):
         result = extract_fields(

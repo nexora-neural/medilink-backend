@@ -28,7 +28,7 @@ from app.modules.identity.request_limits import (
     require_authenticated_rate_limit,
     require_upload_rate_limit,
 )
-from app.modules.prescriptions.core_models import Prescription
+from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.prescriptions.ocr_template_models import PrescriptionOcrJobModel
 from app.modules.prescriptions.ocr_worker import process_one_ocr_job
 from app.modules.profiles.models import PatientProfile
@@ -206,6 +206,8 @@ class PrescriptionOcrPostgresWorkflowTests(unittest.IsolatedAsyncioTestCase):
             ready.json()["extracted_fields"]["items"][0]["medicine_name_snapshot"],
             "Amoxicillin",
         )
+        self.assertEqual(ready.json()["extracted_fields"]["items"][0]["strength"], "500 mg")
+        self.assertEqual(ready.json()["extracted_fields"]["items"][0]["dose_text"], "1 capsule")
         self.assertNotIn("raw_text", ready.json()["extracted_fields"])
 
         drafts_url = f"{jobs_url}/{job_id}/draft"
@@ -216,7 +218,8 @@ class PrescriptionOcrPostgresWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "items": [
                 {
                     "medicine_name_snapshot": "Amoxicillin",
-                    "dose_text": "500 mg",
+                    "strength": "500 mg",
+                    "dose_text": "1 capsule",
                     "route": "oral",
                     "frequency": "three times a day",
                     "duration_days": 5,
@@ -240,6 +243,16 @@ class PrescriptionOcrPostgresWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prescription["original_document_id"], str(self.document_id))
         self.assertIsNone(prescription["prescriber_user_id"])
         self.assertIsNone(prescription["issued_at"])
+        item = draft.json()["prescription"]["items"][0]
+        self.assertEqual(item["strength"], "500 mg")
+        self.assertEqual(item["dose_text"], "1 capsule")
+        stored_item = await self.db.scalar(
+            select(PrescriptionItem).where(PrescriptionItem.prescription_id == prescription_id)
+        )
+        self.assertEqual(stored_item.strength, "500 mg")
+        reloaded = await self.client.get(f"/api/v1/prescriptions/{prescription_id}")
+        self.assertEqual(reloaded.status_code, 200, reloaded.text)
+        self.assertEqual(reloaded.json()["items"][0]["strength"], "500 mg")
 
         draft_replay = await self.client.post(
             drafts_url,

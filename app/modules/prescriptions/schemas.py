@@ -72,6 +72,7 @@ class PrescriptionItemInput(BaseModel):
 
     medicine_id: UUID | None = None
     medicine_name_snapshot: str = Field(min_length=1, max_length=200)
+    strength: str | None = Field(default=None, max_length=100)
     dose_text: str = Field(min_length=1, max_length=200)
     route: str | None = Field(default=None, max_length=100)
     frequency: str = Field(min_length=1, max_length=200)
@@ -106,7 +107,7 @@ class PrescriptionItemInput(BaseModel):
             raise ValueError("Value must not be blank.")
         return value
 
-    @field_validator("route", "instructions")
+    @field_validator("strength", "route", "instructions")
     @classmethod
     def optional_text(cls, value: str | None) -> str | None:
         if value is None:
@@ -277,6 +278,7 @@ class PrescriptionItemRead(BaseModel):
     prescription_id: UUID
     medicine_id: UUID | None
     medicine_name_snapshot: str
+    strength: str | None
     dose_text: str
     route: str | None
     frequency: str
@@ -362,6 +364,7 @@ class PrescriptionOcrItemFields(BaseModel):
 
     medicine_id: UUID | None = None
     medicine_name_snapshot: str = Field(min_length=1, max_length=200)
+    strength: str | None = Field(default=None, max_length=100)
     dose_text: str | None = Field(default=None, max_length=200)
     route: str | None = Field(default=None, max_length=100)
     frequency: str = Field(min_length=1, max_length=200)

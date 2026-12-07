@@ -205,6 +205,9 @@ async def export_medication_request(
     medicine_name = item.medicine_name_snapshot.strip()
     if not medicine_name:
         raise _error(409, "INVALID_STATE", "The medication name cannot be exported.")
+    strength = getattr(item, "strength", None)
+    if strength and strength.strip():
+        medicine_name = f"{medicine_name} {strength.strip()}"
 
     return FhirMedicationRequest(
         resourceType="MedicationRequest",

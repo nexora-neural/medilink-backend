@@ -1288,6 +1288,7 @@ async def issue_prescription(
         item_fields = {
             "medicine_id",
             "medicine_name_snapshot",
+            "strength",
             "dose_text",
             "route",
             "frequency",

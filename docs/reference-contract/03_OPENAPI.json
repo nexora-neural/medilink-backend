@@ -18781,6 +18781,11 @@
           "medicine_name_snapshot": {
             "type": "string"
           },
+          "strength": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 100
+          },
           "dose_text": {
             "type": "string"
           },
@@ -18819,6 +18824,7 @@
           "id",
           "prescription_id",
           "medicine_name_snapshot",
+          "strength",
           "dose_text",
           "frequency",
           "is_prn",
@@ -21082,6 +21088,10 @@
             "minLength": 1,
             "maxLength": 200
           },
+          "strength": {
+            "type": "string",
+            "maxLength": 100
+          },
           "dose_text": {
             "type": "string",
             "minLength": 1,
@@ -22029,6 +22039,11 @@
             "minLength": 1,
             "maxLength": 200
           },
+          "strength": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true
+          },
           "dose_text": {
             "type": "string",
             "maxLength": 200,
@@ -22156,6 +22171,11 @@
             "minLength": 1,
             "maxLength": 200
           },
+          "strength": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true
+          },
           "dose_text": {
             "type": "string",
             "minLength": 1,
@@ -22196,6 +22216,7 @@
         },
         "required": [
           "medicine_name_snapshot",
+          "strength",
           "dose_text",
           "frequency",
           "is_prn"
