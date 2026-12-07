@@ -41,6 +41,16 @@ class OperationalSummary(StrictModel):
     last_backup_at: datetime | None
 
 
+class ReminderJobHealth(StrictModel):
+    status: Literal["unknown", "healthy", "failed", "stale"]
+    last_completed_at: datetime | None
+
+
+class ReminderHealth(StrictModel):
+    doses: ReminderJobHealth
+    vaccinations: ReminderJobHealth
+
+
 class JobStatus(StrictModel):
     id: UUID
     job_type: str
