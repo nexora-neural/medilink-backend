@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import hashlib
 import os
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.database import models as _models  # noqa: F401
 from app.database.base import Base
 from app.database.seed_demo import sample_id
+from app.database.seeding.assets import make_asset
 from app.database.session import engine
 from app.modules.documents import storage
 
@@ -26,16 +28,62 @@ REPORT_BYTES = Path(__file__).with_name("synthetic_lab_report.png").read_bytes()
 PRESCRIPTION_BYTES = Path(__file__).with_name("synthetic_prescription.png").read_bytes()
 
 NAMESPACE = UUID("57c09dcc-536b-43e4-9742-1b1ab772e7c0")
+_CURRENT_SCENARIO: ContextVar[str | None] = ContextVar("seed_scenario", default=None)
 
 
-def demo_id(name: str) -> UUID:
+def demo_id(name: str, *, scenario: str | None = None) -> UUID:
+    scope = scenario if scenario is not None else _CURRENT_SCENARIO.get()
+    if scope:
+        name = f"{scope}:{name}"
+    return uuid5(NAMESPACE, name)
+
+
+def global_demo_id(name: str) -> UUID:
+    """Resolve shared organization and staff fixture IDs independent of patient scenario."""
     return uuid5(NAMESPACE, name)
 
 
 async def seed(
-    connection, now: datetime, patient_uid: str | None = None, doctor_uid: str | None = None
+    connection,
+    now: datetime,
+    patient_uid: str | None = None,
+    doctor_uid: str | None = None,
+    *,
+    scenario: str | None = None,
+    tracker=None,
+) -> None:
+    token = _CURRENT_SCENARIO.set(scenario)
+    try:
+        await _seed(connection, now, patient_uid, doctor_uid, tracker=tracker)
+    finally:
+        _CURRENT_SCENARIO.reset(token)
+
+
+async def _seed(
+    connection,
+    now: datetime,
+    patient_uid: str | None = None,
+    doctor_uid: str | None = None,
+    *,
+    tracker=None,
 ) -> None:
     """Insert only missing deterministic records in the caller's transaction."""
+    scenario = _CURRENT_SCENARIO.get()
+    if scenario:
+        profile = scenario.split(":", maxsplit=1)[0]
+        report_asset = make_asset(profile, scenario, "report")
+        prescription_asset = make_asset(profile, scenario, "prescription")
+        report_bytes = report_asset.content
+        prescription_bytes = prescription_asset.content
+        report_name, report_type = report_asset.filename, report_asset.media_type
+        prescription_name, prescription_type = (
+            prescription_asset.filename,
+            prescription_asset.media_type,
+        )
+    else:
+        report_bytes, prescription_bytes = REPORT_BYTES, PRESCRIPTION_BYTES
+        report_name, report_type = "synthetic-report.png", "image/png"
+        prescription_name, prescription_type = "synthetic-prescription.png", "image/png"
     tables = Base.metadata.tables
 
     async def add(table_name, values, key=("id",)):
@@ -57,8 +105,14 @@ async def seed(
                 or (table_name == "users" and k == "firebase_uid")
             ):
                 raise RuntimeError(f"Synthetic {table_name} identity collision")
+            if tracker is not None:
+                tracker.record_existing()
             return
         await connection.execute(insert(table).values(**values))
+        if tracker is not None:
+            await tracker.record_insert(
+                connection, table_name, {name: values[name] for name in key}
+            )
 
     if (patient_uid is None) != (doctor_uid is None):
         raise ValueError("Both patient and doctor UIDs must be provided together")
@@ -137,7 +191,7 @@ async def seed(
         ("pharmacist", "pharmacy", "Synthetic demo pharmacy"),
         ("lab_staff", "laboratory", "Synthetic demo laboratory"),
     ):
-        user_id, org_id = demo_id(role), demo_id(org_type)
+        user_id, org_id = global_demo_id(role), global_demo_id(org_type)
         await add(
             "users",
             {
@@ -164,7 +218,7 @@ async def seed(
         await add(
             "organization_memberships",
             {
-                "id": demo_id(f"{role}-membership"),
+                "id": global_demo_id(f"{role}-membership"),
                 "organization_id": org_id,
                 "user_id": user_id,
                 "role": role,
@@ -323,11 +377,11 @@ async def seed(
             "uploaded_by": patient,
             "source": "patient",
             "document_type": "prescription",
-            "original_filename": "synthetic-prescription.png",
+            "original_filename": prescription_name,
             "storage_key": original.hex,
-            "media_type": "image/png",
-            "byte_size": len(PRESCRIPTION_BYTES),
-            "sha256": hashlib.sha256(PRESCRIPTION_BYTES).hexdigest(),
+            "media_type": prescription_type,
+            "byte_size": len(prescription_bytes),
+            "sha256": hashlib.sha256(prescription_bytes).hexdigest(),
         },
     )
     await add(
@@ -373,11 +427,13 @@ async def seed(
             "id": share,
             "prescription_id": rx,
             "patient_user_id": patient,
-            "claim_token_hash": hashlib.sha256(b"fictional-revoked-demo-share").hexdigest(),
+            "claim_token_hash": hashlib.sha256(
+                f"fictional-revoked-demo-share:{_CURRENT_SCENARIO.get() or 'legacy'}".encode()
+            ).hexdigest(),
             "status": "revoked",
             "claim_expires_at": now - timedelta(hours=2),
-            "claimed_by": demo_id("pharmacist"),
-            "claimed_organization_id": demo_id("pharmacy"),
+            "claimed_by": global_demo_id("pharmacist"),
+            "claimed_organization_id": global_demo_id("pharmacy"),
             "claimed_at": now - timedelta(hours=4),
             "confirmed_at": now - timedelta(hours=3, minutes=50),
             "confirmed_access_expires_at": now - timedelta(hours=1),
@@ -391,10 +447,10 @@ async def seed(
         {
             "id": event,
             "prescription_id": rx,
-            "pharmacist_user_id": demo_id("pharmacist"),
-            "organization_id": demo_id("pharmacy"),
+            "pharmacist_user_id": global_demo_id("pharmacist"),
+            "organization_id": global_demo_id("pharmacy"),
             "share_id": share,
-            "request_key": "fictional-historical-dispensing-ml123",
+            "request_key": f"fictional-historical-dispensing:{_CURRENT_SCENARIO.get() or 'legacy'}",
             "dispensed_at": now - timedelta(hours=3),
             "notes": "Synthetic partial dispensing",
         },
@@ -501,12 +557,17 @@ async def seed(
             },
         )
     template = demo_id("template")
+    template_name = (
+        "Synthetic demo template"
+        if scenario is None
+        else f"Synthetic demo template {scenario[-4:]}"
+    )
     await add(
         "prescription_templates",
         {
             "id": template,
             "doctor_user_id": doctor,
-            "name": "Synthetic demo template",
+            "name": template_name,
             "template_type": "template",
         },
     )
@@ -532,11 +593,11 @@ async def seed(
             "uploaded_by": patient,
             "source": "patient",
             "document_type": "report",
-            "original_filename": "synthetic-report.png",
+            "original_filename": report_name,
             "storage_key": document.hex,
-            "media_type": "image/png",
-            "byte_size": len(REPORT_BYTES),
-            "sha256": hashlib.sha256(REPORT_BYTES).hexdigest(),
+            "media_type": report_type,
+            "byte_size": len(report_bytes),
+            "sha256": hashlib.sha256(report_bytes).hexdigest(),
         },
     )
     await add(
