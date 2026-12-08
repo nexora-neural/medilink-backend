@@ -164,6 +164,7 @@ class PrescriptionOcrApiContractTests(TestCase):
             items=[
                 {
                     "medicine_name_snapshot": "Amoxicillin",
+                    "strength": "500 mg",
                     "dose_text": None,
                     "frequency": "three times a day",
                     "is_prn": False,
@@ -205,6 +206,7 @@ class PrescriptionOcrApiContractTests(TestCase):
 
         self.assertEqual(read.status_code, 200, read.text)
         self.assertEqual(read.json()["status"], "ready_for_review")
+        self.assertEqual(read.json()["extracted_fields"]["items"][0]["strength"], "500 mg")
         self.assertIsNone(read.json()["extracted_fields"]["items"][0]["dose_text"])
         self.assertEqual(retry.status_code, 202, retry.text)
         self.assertEqual(draft_response.status_code, 201, draft_response.text)
@@ -250,3 +252,8 @@ class PrescriptionOcrApiContractTests(TestCase):
             ocr_item["properties"]["dose_text"]["anyOf"],
         )
         self.assertNotIn("dose_text", ocr_item["required"])
+        self.assertIn(
+            {"type": "null"},
+            ocr_item["properties"]["strength"]["anyOf"],
+        )
+        self.assertNotIn("strength", ocr_item["required"])

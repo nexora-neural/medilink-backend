@@ -291,6 +291,7 @@ class FhirExportMappingTests(IsolatedAsyncioTestCase):
         item = SimpleNamespace(
             id=uuid4(),
             medicine_name_snapshot="  Synthetic medicine  ",
+            strength="500 mg",
             dose_text="1 tablet",
             route="oral",
             frequency="twice daily",
@@ -334,7 +335,9 @@ class FhirExportMappingTests(IsolatedAsyncioTestCase):
                 self.assertEqual(resource.id, str(item.id))
                 self.assertEqual(resource.intent, "order")
                 self.assertEqual(resource.subject.reference, f"Patient/{self.patient_id}")
-                self.assertEqual(resource.medicationCodeableConcept.text, "Synthetic medicine")
+                self.assertEqual(
+                    resource.medicationCodeableConcept.text, "Synthetic medicine 500 mg"
+                )
                 self.assertEqual(resource.authoredOn, prescription.issued_at)
                 self.assertEqual(
                     resource.dosageInstruction[0].text,

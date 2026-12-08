@@ -10,11 +10,16 @@ The confirmation action acknowledges review of the saved items. It accepts no
 clinical input, query fields, inferred dose, source, reviewer or issuer override.
 Firebase bearer authentication and the shared authenticated request quota apply.
 
+Prescription items keep medicine strength in a separate optional `strength`
+field, distinct from the medicine name and administration dose. OCR suggestions
+can be corrected before saving, and the saved prescription returns the reviewed
+strength as its own field.
+
 Returns HTTP 200 `PrescriptionDetail`. First confirmation sets `status=active`,
 `issued_at`/`updated_at` to the server time and increments `version` once. Here
 `issued_at` is the existing contract's personal confirmation timestamp; it does
-**not** mean a doctor clinically issued an order. No additional database fields
-or migration are necessary.
+**not** mean a doctor clinically issued an order. The confirmation action itself
+does not require additional database fields or a migration.
 
 Frontend labels derive from the existing projection:
 

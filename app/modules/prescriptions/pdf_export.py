@@ -208,6 +208,7 @@ def render_prescription_pdf(
         field("Prescription ID", item.prescription_id, indent=12)
         field("Medicine ID", item.medicine_id, indent=12)
         field("Medicine", item.medicine_name_snapshot, indent=12)
+        field("Strength", getattr(item, "strength", None), indent=12)
         field("Dose", item.dose_text, indent=12)
         field("Route", item.route, indent=12)
         field("Frequency", item.frequency, indent=12)

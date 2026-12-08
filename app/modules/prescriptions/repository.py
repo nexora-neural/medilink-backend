@@ -162,6 +162,7 @@ async def create_prescription_items(
             prescription_id=prescription_id,
             medicine_id=item.medicine_id,
             medicine_name_snapshot=item.medicine_name_snapshot,
+            strength=item.strength,
             dose_text=item.dose_text,
             route=item.route,
             frequency=item.frequency,

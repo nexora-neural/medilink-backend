@@ -21,6 +21,7 @@ class TemplateItemRead(BaseModel):
 
     medicine_id: UUID | None = None
     medicine_name_snapshot: str = Field(min_length=1, max_length=200)
+    strength: str | None = Field(max_length=100)
     dose_text: str = Field(min_length=1, max_length=200)
     route: str | None = Field(default=None, max_length=100)
     frequency: str = Field(min_length=1, max_length=200)
@@ -38,7 +39,7 @@ class TemplateItemRead(BaseModel):
             raise ValueError("Value must not be blank.")
         return value
 
-    @field_validator("route", "instructions")
+    @field_validator("strength", "route", "instructions")
     @classmethod
     def optional_text(cls, value: str | None) -> str | None:
         if value is None:

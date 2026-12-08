@@ -228,6 +228,18 @@
             "type": "string",
             "title": "Medicine Name Snapshot"
           },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
           "dose_text": {
             "type": "string",
             "title": "Dose Text"
@@ -316,6 +328,7 @@
           "prescription_id",
           "medicine_id",
           "medicine_name_snapshot",
+          "strength",
           "dose_text",
           "route",
           "frequency",

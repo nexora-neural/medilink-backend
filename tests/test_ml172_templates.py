@@ -20,6 +20,7 @@ from tests.ml154_fixtures import URL, LifecycleFixture
 ROOT = "/api/v1/me/prescription-templates"
 ITEM = {
     "medicine_name_snapshot": "Synthetic medicine",
+    "strength": "500 mg",
     "dose_text": "One",
     "frequency": "daily",
     "is_prn": False,
@@ -115,7 +116,9 @@ class TemplateContractTests(TestCase):
         input_schema = template_item_schemas["PrescriptionItemInput"]
         output_schema = template_item_schemas["TemplateItemRead"]
         self.assertIn("suggested_reminder_times", input_schema["properties"])
+        self.assertIn("strength", input_schema["properties"])
         self.assertNotIn("suggested_reminder_times", output_schema["properties"])
+        self.assertIn("strength", output_schema["properties"])
         create_items = template_item_schemas["TemplateInput"]["properties"]["items"]
         self.assertEqual(
             create_items["items"]["$ref"], "#/components/schemas/PrescriptionItemInput"
@@ -136,9 +139,13 @@ class TemplateContractTests(TestCase):
             "suggested_reminder_times",
             reference_schemas["PrescriptionItemInput"]["properties"],
         )
+        self.assertIn("strength", reference_schemas["PrescriptionItemInput"]["properties"])
         self.assertNotIn(
             "suggested_reminder_times",
             reference_schemas["PrescriptionTemplateItemRead"]["properties"],
+        )
+        self.assertIn(
+            "strength", reference_schemas["PrescriptionTemplateItemRead"]["properties"]
         )
         for schema_name in ("PrescriptionTemplateInput", "PrescriptionTemplatePatch"):
             with self.subTest(reference_schema=schema_name):
@@ -219,6 +226,7 @@ class TemplatePostgresTests(LifecycleFixture):
         row = result.json()["template"]
         self.assertEqual(row["name"], "Example")
         self.assertEqual(row["doctor_user_id"], str(self.doctor.id))
+        self.assertEqual(row["items"][0]["strength"], "500 mg")
         self.assertNotIn("suggested_reminder_times", row["items"][0])
 
         path = f"/api/v1/prescription-templates/{row['id']}"
@@ -233,7 +241,14 @@ class TemplatePostgresTests(LifecycleFixture):
             path,
             json={
                 "name": "Updated",
-                "items": [{**ITEM, "dose_text": "Two", "suggested_reminder_times": ["08:00"]}],
+                "items": [
+                    {
+                        **ITEM,
+                        "strength": "250 mg",
+                        "dose_text": "Two",
+                        "suggested_reminder_times": ["08:00"],
+                    }
+                ],
             },
         )
         self.assertEqual(changed.status_code, 200, changed.text)
@@ -241,6 +256,7 @@ class TemplatePostgresTests(LifecycleFixture):
             changed.json()["template"]["items"][0]["dose_text"],
             "Two",
         )
+        self.assertEqual(changed.json()["template"]["items"][0]["strength"], "250 mg")
 
         self.actor = self.patient
         self.assertEqual((await self.client.get(ROOT)).status_code, 403)
@@ -277,6 +293,8 @@ class TemplatePostgresTests(LifecycleFixture):
             updated.after_snapshot["items"][0]["dose_text"],
             "Two",
         )
+        self.assertEqual(created.after_snapshot["items"][0]["strength"], "500 mg")
+        self.assertEqual(updated.after_snapshot["items"][0]["strength"], "250 mg")
         self.assertEqual(archive.before_snapshot, updated.after_snapshot)
         self.assertEqual(archive.after_snapshot["status"], "archived")
         self.assertEqual(archive.reason, "No longer needed")

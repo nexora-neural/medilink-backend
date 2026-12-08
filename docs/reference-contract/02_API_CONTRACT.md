@@ -785,6 +785,7 @@ or replace the existing permission and MFA checks.
 | `prescription_id` | string (uuid) | Yes |
 | `medicine_id` | string (uuid); nullable | No |
 | `medicine_name_snapshot` | string | Yes |
+| `strength` | string; nullable; maxLength=100 | Yes |
 | `dose_text` | string | Yes |
 | `route` | string; nullable | No |
 | `frequency` | string | Yes |
@@ -833,6 +834,7 @@ or replace the existing permission and MFA checks.
 | `position` | integer | Yes |
 | `medicine_id` | string (uuid); nullable | No |
 | `medicine_name_snapshot` | string | Yes |
+| `strength` | string; nullable | Yes |
 | `dose_text` | string | Yes |
 | `route` | string; nullable | No |
 | `frequency` | string | Yes |
@@ -1416,6 +1418,7 @@ This response schema extends `IntegrationAdminSubmissionRead` with the idempoten
 |---|---|---|
 | `medicine_id` | string (uuid) | No |
 | `medicine_name_snapshot` | string; minLength=1; maxLength=200 | Yes |
+| `strength` | string; maxLength=100 | No |
 | `dose_text` | string; minLength=1; maxLength=200 | Yes |
 | `route` | string; maxLength=100 | No |
 | `frequency` | string; minLength=1; maxLength=200 | Yes |
@@ -1705,6 +1708,7 @@ This response schema extends `IntegrationAdminSubmissionRead` with the idempoten
 |---|---|---|
 | `medicine_id` | string (uuid) | No |
 | `medicine_name_snapshot` | string; minLength=1; maxLength=200 | Yes |
+| `strength` | string; maxLength=100; nullable | No |
 | `dose_text` | string; maxLength=200; nullable | No |
 | `route` | string; maxLength=100 | No |
 | `frequency` | string; minLength=1; maxLength=200 | Yes |
@@ -1714,7 +1718,7 @@ This response schema extends `IntegrationAdminSubmissionRead` with the idempoten
 | `quantity_unit` | tablet, capsule, mL | No |
 | `is_prn` | boolean | Yes |
 
-OCR dose is populated only from an explicit dose and unit in the directions, never from the product strength. If it is unclear or absent, return `null`; the patient must enter it during review before submitting the separate draft input, where `dose_text` remains required.
+OCR product strength is returned separately from medicine name and administration dose. The patient can review and correct it before saving; the corrected value is preserved on the prescription item. OCR dose is populated only from an explicit dose and unit in the directions, never from the product strength. If it is unclear or absent, return `null`; the patient must enter it during review before submitting the separate draft input, where `dose_text` remains required.
 
 ### PrescriptionOcrDraftInput
 

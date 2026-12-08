@@ -256,6 +256,9 @@ def extract_fields(recognized_text: str) -> dict:
         items.append(
             {
                 "medicine_name_snapshot": re.sub(r"\s+", " ", match.group("name")).strip()[:200],
+                # Keep product strength separate from the administration dose.
+                # This is only an OCR suggestion and must be reviewed by the patient.
+                "strength": re.sub(r"\s+", " ", match.group("strength")).strip()[:100],
                 # Product strength and administered dose are different values.
                 # Never fill the dose from strength; null asks the patient to
                 # enter it during the required review step.

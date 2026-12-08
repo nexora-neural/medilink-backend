@@ -58,6 +58,7 @@ class PrescriptionItemsRead(BaseModel):
     prescription_id: UUID
     medicine_id: UUID | None = None
     medicine_name_snapshot: str
+    strength: str | None
     dose_text: str
     route: str | None = None
     frequency: str

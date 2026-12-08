@@ -191,6 +191,7 @@ class PrescriptionItem(Base):
         PG_UUID(as_uuid=True), ForeignKey("medicines.id", ondelete="RESTRICT")
     )
     medicine_name_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    strength: Mapped[str | None] = mapped_column(Text)
     dose_text: Mapped[str] = mapped_column(Text, nullable=False)
     route: Mapped[str | None] = mapped_column(Text)
     frequency: Mapped[str] = mapped_column(Text, nullable=False)
