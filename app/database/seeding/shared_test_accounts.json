@@ -1,0 +1,93 @@
+{
+  "project_id": "project-medilink-a22e7",
+  "accounts": {
+    "patient-a": {
+      "email": "nexora.io.dev+patient-a@gmail.com",
+      "uid": "medilink-seed-patient-a"
+    },
+    "patient-b": {
+      "email": "nexora.io.dev+patient-b@gmail.com",
+      "uid": "medilink-seed-patient-b"
+    },
+    "patient-empty": {
+      "email": "nexora.io.dev+patient-empty@gmail.com",
+      "uid": "medilink-seed-patient-empty"
+    },
+    "patient-suspended": {
+      "email": "nexora.io.dev+patient-suspended@gmail.com",
+      "uid": "medilink-seed-patient-suspended"
+    },
+    "doctor-approved-a": {
+      "email": "nexora.io.dev+doctor-approved-a@gmail.com",
+      "uid": "medilink-seed-doctor-approved-a"
+    },
+    "doctor-approved-b": {
+      "email": "nexora.io.dev+doctor-approved-b@gmail.com",
+      "uid": "medilink-seed-doctor-approved-b"
+    },
+    "doctor-pending": {
+      "email": "nexora.io.dev+doctor-pending@gmail.com",
+      "uid": "medilink-seed-doctor-pending"
+    },
+    "doctor-not-submitted": {
+      "email": "nexora.io.dev+doctor-not-submitted@gmail.com",
+      "uid": "medilink-seed-doctor-not-submitted"
+    },
+    "doctor-rejected": {
+      "email": "nexora.io.dev+doctor-rejected@gmail.com",
+      "uid": "medilink-seed-doctor-rejected"
+    },
+    "doctor-more-info": {
+      "email": "nexora.io.dev+doctor-more-info@gmail.com",
+      "uid": "medilink-seed-doctor-more-info"
+    },
+    "doctor-suspended": {
+      "email": "nexora.io.dev+doctor-suspended@gmail.com",
+      "uid": "medilink-seed-doctor-suspended"
+    },
+    "pharmacist-approved-a": {
+      "email": "nexora.io.dev+pharmacist-approved-a@gmail.com",
+      "uid": "medilink-seed-pharmacist-approved-a"
+    },
+    "pharmacist-approved-b": {
+      "email": "nexora.io.dev+pharmacist-approved-b@gmail.com",
+      "uid": "medilink-seed-pharmacist-approved-b"
+    },
+    "pharmacist-pending": {
+      "email": "nexora.io.dev+pharmacist-pending@gmail.com",
+      "uid": "medilink-seed-pharmacist-pending"
+    },
+    "pharmacist-suspended": {
+      "email": "nexora.io.dev+pharmacist-suspended@gmail.com",
+      "uid": "medilink-seed-pharmacist-suspended"
+    },
+    "lab-approved-a": {
+      "email": "nexora.io.dev+lab-approved-a@gmail.com",
+      "uid": "medilink-seed-lab-approved-a"
+    },
+    "lab-approved-b": {
+      "email": "nexora.io.dev+lab-approved-b@gmail.com",
+      "uid": "medilink-seed-lab-approved-b"
+    },
+    "lab-pending": {
+      "email": "nexora.io.dev+lab-pending@gmail.com",
+      "uid": "medilink-seed-lab-pending"
+    },
+    "lab-suspended": {
+      "email": "nexora.io.dev+lab-suspended@gmail.com",
+      "uid": "medilink-seed-lab-suspended"
+    },
+    "admin-active": {
+      "email": "nexora.io.dev+admin-active@gmail.com",
+      "uid": "medilink-seed-admin-active"
+    },
+    "admin-suspended": {
+      "email": "nexora.io.dev+admin-suspended@gmail.com",
+      "uid": "medilink-seed-admin-suspended"
+    },
+    "superadmin-active": {
+      "email": "nexora.io.dev+superadmin-active@gmail.com",
+      "uid": "medilink-seed-superadmin-active"
+    }
+  }
+}

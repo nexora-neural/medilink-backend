@@ -10,6 +10,13 @@ from app.database.seed_demo import sample_id
 from app.database.seeding.assets import make_asset
 from app.database.seeding.identifiers import seed_id
 from app.database.seeding.profiles import SeedProfile
+from app.database.seeding.test_accounts import (
+    ACCOUNTS,
+    enabled,
+    mapped_uid,
+    user_values,
+    verification_for,
+)
 
 PROFESSIONAL_ROLES = ("doctor", "pharmacist", "lab_staff")
 ORGANIZATION_TYPES = ("clinic", "hospital", "pharmacy", "laboratory", "other")
@@ -28,6 +35,8 @@ FICTIONAL_NAMES = (
 
 
 async def _insert_if_missing(connection, table_name, values, key, tracker=None):
+    if table_name == "users":
+        values = user_values(values)
     table = Base.metadata.tables[table_name]
     identity = {field: values[field] for field in key}
     existing = (
@@ -64,7 +73,7 @@ async def _ensure_account(connection, profile_name: str, role: str, index: int, 
     user_id = seed_id(profile_name, "user", f"{role}:{index:03d}")
     table = tables["users"]
     existing = (
-        (await connection.execute(select(table).where(table.c.firebase_uid == uid)))
+        (await connection.execute(select(table).where(table.c.firebase_uid == mapped_uid(uid))))
         .mappings()
         .one_or_none()
     )
@@ -132,12 +141,12 @@ async def _ensure_account(connection, profile_name: str, role: str, index: int, 
                 "workplace": f"Synthetic {role.replace('_', ' ').title()} Centre {index:02d}",
                 "qualifications": "Fictional test profile",
                 "specialty": "Synthetic general practice" if role == "doctor" else None,
-                "verification_status": status,
+                "verification_status": verification_for(uid, status),
             },
             ("user_id",),
             tracker,
         )
-    return user_id, uid
+    return user_id, mapped_uid(uid)
 
 
 async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dict[str, list[str]]:
@@ -170,6 +179,20 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
     # Keep an active empty-state account and a suspended negative fixture outside the cohort.
     await _ensure_account(connection, profile.name, "patient", 998, now, tracker)
     await _ensure_account(connection, profile.name, "patient", 999, now, tracker)
+
+    if enabled():
+        for account in ACCOUNTS:
+            source = account.source.format(profile=profile.name)
+            if source.startswith(f"seed:{profile.name}:"):
+                await _ensure_account(
+                    connection,
+                    profile.name,
+                    account.role,
+                    int(source.rsplit(":", 1)[1]),
+                    now,
+                    tracker,
+                )
+    account_uids = {role: [mapped_uid(uid) for uid in uids] for role, uids in account_uids.items()}
 
     # The two organization records are shared with the existing patient journey seed.
     profile_org_ids = []
@@ -208,8 +231,14 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
         uid
         for role in PROFESSIONAL_ROLES
         for uid in account_uids[role]
-        if uid.startswith(f"seed:{profile.name}:")
+        if uid not in {mapped_uid(f"synthetic:ml26:{role}"), mapped_uid(f"synthetic:ml123:{role}")}
     }
+    if enabled():
+        uids.update(
+            mapped_uid(account.source.format(profile=profile.name))
+            for account in ACCOUNTS
+            if account.role in PROFESSIONAL_ROLES and account.source.startswith("seed:")
+        )
     professional_ids = (
         await connection.execute(
             select(users.c.id, roles.c.code, professional_profiles.c.verification_status)
@@ -232,6 +261,22 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
         # an order-based index would then move existing users to another org and
         # collide with their deterministic membership primary keys on reruns.
         organization_id = org_ids[user_id.int % len(org_ids)]
+        if enabled() and role in {"pharmacist", "lab_staff"}:
+            org_type = "pharmacy" if role == "pharmacist" else "laboratory"
+            organization_id = seed_id(profile.name, "test-organization", org_type)
+            await _insert_if_missing(
+                connection,
+                "organizations",
+                {
+                    "id": organization_id,
+                    "name": f"Synthetic Test {org_type.title()} B",
+                    "type": org_type,
+                    "status": "active",
+                },
+                ("id",),
+                tracker,
+            )
+
         await _insert_if_missing(
             connection,
             "organization_memberships",
@@ -247,6 +292,10 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
             tracker,
         )
 
+    if enabled():
+        from app.database.seeding.test_accounts import seed_extra_profiles
+
+        await seed_extra_profiles(connection, profile.name, now, tracker)
     await _seed_applications(connection, profile, professional_ids, now, tracker)
     return account_uids
 

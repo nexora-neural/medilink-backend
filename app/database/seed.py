@@ -43,6 +43,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--account-map", type=Path, help="Local JSON map of scenario account names to Firebase UIDs"
     )
+    parser.add_argument(
+        "--test-accounts",
+        type=Path,
+        nargs="?",
+        const=Path(__file__).with_name("seeding") / "shared_test_accounts.json",
+        help="Bind shared test accounts; optionally supply another manifest path",
+    )
     parser.add_argument("--patient-account", default="patient")
     parser.add_argument("--doctor-account", default="doctor")
     parser.add_argument(
@@ -142,6 +149,20 @@ async def _lock_seed_transaction(connection):
 
 
 async def _run(args: argparse.Namespace) -> int:
+    from app.database.seeding.test_accounts import bind_accounts, load_manifest
+
+    if args.test_accounts and args.account_map:
+        raise ValueError("Use either --test-accounts or --account-map")
+    manifest = (
+        load_manifest(args.test_accounts, os.getenv("FIREBASE_PROJECT_ID", ""))
+        if args.test_accounts
+        else None
+    )
+    with bind_accounts(manifest, args.profile):
+        return await _run_bound(args, manifest)
+
+
+async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
     from app.database.seeding.profiles import PROFILES, SCENARIOS
 
     if args.list_profiles:
@@ -175,6 +196,8 @@ async def _run(args: argparse.Namespace) -> int:
     storage_root = Path(os.environ["PRIVATE_UPLOAD_DIR"]).expanduser().resolve()
     target = _database_target(engine, storage_root)
     tracker = SeedOwnership(storage_root, profile.name, target)
+    if tracker.profile_data() and tracker.metadata.get("test_accounts") != test_manifest:
+        raise ValueError("Account bindings differ from this profile; use a fresh database/storage")
     started = timer.monotonic()
     created_files: list[Path] = []
     asset_plan: dict[str, object] = {}
@@ -213,6 +236,10 @@ async def _run(args: argparse.Namespace) -> int:
                     tracker.metadata["account_uids"],
                     storage_root,
                 )
+                if test_manifest:
+                    from app.database.seeding.test_accounts import verify_test_accounts
+
+                    checks.extend(await verify_test_accounts(connection, profile.name))
                 tracked_rows = await tracker.verify_rows(connection)
                 tracked_files = tracker.inspect_files()
                 rows_by_table: dict[str, list[dict[str, str]]] = {}
@@ -334,6 +361,17 @@ async def _run(args: argparse.Namespace) -> int:
             await connection.rollback()
             transaction = await connection.begin()
             await _lock_seed_transaction(connection)
+            if test_manifest and not tracker.profile_data():
+                from sqlalchemy import func, select
+
+                from app.database.base import Base
+
+                users = Base.metadata.tables["users"]
+                if await connection.scalar(select(func.count()).select_from(users)):
+                    raise ValueError(
+                        "Shared account setup requires a fresh migrated database and storage; "
+                        "existing users will not be rebound"
+                    )
             if args.apply or args.dry_run:
                 _ensure_seed_storage(storage_root, tracker)
                 asset_plan = planned_assets(profile)
@@ -341,9 +379,7 @@ async def _run(args: argparse.Namespace) -> int:
                     created_files = _write_reserved_files(storage, asset_plan)
                 else:
                     _validate_existing_assets(storage_root, asset_plan)
-                    temporary_storage = tempfile.TemporaryDirectory(
-                        prefix="medilink-seed-dry-run-"
-                    )
+                    temporary_storage = tempfile.TemporaryDirectory(prefix="medilink-seed-dry-run-")
                     original_private_upload_dir = storage.settings.private_upload_dir
                     storage.settings.private_upload_dir = temporary_storage.name
                     created_files = _write_reserved_files(storage, asset_plan)
@@ -390,9 +426,14 @@ async def _run(args: argparse.Namespace) -> int:
                         medicine_ids,
                         tracker=tracker,
                     )
+                if test_manifest:
+                    from app.database.seeding.test_accounts import seed_test_applications
+
+                    await seed_test_applications(connection, profile.name, reference, tracker)
                 tracker.set_metadata(
                     {
                         "reference_date": args.reference_date.isoformat(),
+                        "test_accounts": test_manifest,
                         "account_uids": {
                             role: [
                                 account_map[args.patient_account]["firebase_uid"]
@@ -408,6 +449,12 @@ async def _run(args: argparse.Namespace) -> int:
                         },
                     }
                 )
+                if test_manifest:
+                    from app.database.seeding.test_accounts import verify_test_accounts
+
+                    test_checks = await verify_test_accounts(connection, profile.name)
+                else:
+                    test_checks = []
                 verification_root = Path(storage.settings.private_upload_dir).expanduser().resolve()
                 verification_checks = await verify_profile(
                     connection,
@@ -415,6 +462,7 @@ async def _run(args: argparse.Namespace) -> int:
                     tracker.metadata["account_uids"],
                     verification_root,
                 )
+                verification_checks.extend(test_checks)
                 verification = {
                     "passed": all(item["passed"] for item in verification_checks),
                     "check_count": len(verification_checks),
@@ -446,12 +494,13 @@ async def _run(args: argparse.Namespace) -> int:
                     if args.verbose:
                         result["would_create_rows_by_table"] = {
                             table_name: sum(
-                                1 for record in tracker.records.values()
+                                1
+                                for record in tracker.records.values()
                                 if record["table"] == table_name
                             )
-                            for table_name in sorted({
-                                record["table"] for record in tracker.records.values()
-                            })
+                            for table_name in sorted(
+                                {record["table"] for record in tracker.records.values()}
+                            )
                         }
                     _print(result, args.json)
                     return 0
@@ -479,12 +528,13 @@ async def _run(args: argparse.Namespace) -> int:
                 if args.verbose:
                     result["owned_rows_by_table"] = {
                         table_name: sum(
-                            1 for record in tracker.records.values()
+                            1
+                            for record in tracker.records.values()
                             if record["table"] == table_name
                         )
-                        for table_name in sorted({
-                            record["table"] for record in tracker.records.values()
-                        })
+                        for table_name in sorted(
+                            {record["table"] for record in tracker.records.values()}
+                        )
                     }
                 _print(result, args.json)
             except BaseException:

@@ -11,6 +11,7 @@ from app.database.base import Base
 from app.database.seed_synthetic_journeys import demo_id, global_demo_id
 from app.database.seeding.identifiers import seed_id
 from app.database.seeding.profiles import SeedProfile
+from app.database.seeding.test_accounts import enabled
 
 COLOMBO = ZoneInfo("Asia/Colombo")
 GRANT_CATEGORIES = (
@@ -67,7 +68,9 @@ async def seed_catalogue(connection, profile: SeedProfile, tracker=None) -> list
         if ids
         else []
     )
-    return list(existing)
+    if len(existing) != len(ids):
+        raise RuntimeError("Synthetic medicine catalogue is incomplete")
+    return ids
 
 
 async def _user_id(connection, firebase_uid: str):
@@ -324,6 +327,7 @@ async def _seed_reports(connection, profile, scenario, patient_id, reference, tr
                 organizations.c.status == "active",
             )
             .order_by(users.c.id, organizations.c.id)
+            .offset(int(scenario[-4:]) % 2 if enabled() else 0)
             .limit(1)
         )
     ).one_or_none()
@@ -382,9 +386,7 @@ async def _seed_reports(connection, profile, scenario, patient_id, reference, tr
                     connection,
                     "lab_upload_requests",
                     {
-                        "id": seed_id(
-                            profile.name, "lab-upload-request", f"{scenario}:{suffix}"
-                        ),
+                        "id": seed_id(profile.name, "lab-upload-request", f"{scenario}:{suffix}"),
                         "patient_user_id": patient_id,
                         "laboratory_id": laboratory_id,
                         "request_token_hash": hashlib.sha256(
@@ -624,14 +626,25 @@ async def _seed_dispensing(connection, profile, scenario, reference, tracker):
     prescription_id = demo_id("prescription", scenario=scenario)
     item_id = demo_id("item", scenario=scenario)
     event_id = seed_id(profile.name, "dispensing-event", scenario)
+    alternate = enabled() and int(scenario[-4:]) % 2 == 1
+    pharmacist_id = (
+        seed_id(profile.name, "user", "pharmacist:003")
+        if alternate
+        else global_demo_id("pharmacist")
+    )
+    pharmacy_id = (
+        seed_id(profile.name, "test-organization", "pharmacy")
+        if alternate
+        else global_demo_id("pharmacy")
+    )
     await _insert(
         connection,
         "dispensing_events",
         {
             "id": event_id,
             "prescription_id": prescription_id,
-            "pharmacist_user_id": global_demo_id("pharmacist"),
-            "organization_id": global_demo_id("pharmacy"),
+            "pharmacist_user_id": pharmacist_id,
+            "organization_id": pharmacy_id,
             "dispensed_at": reference - timedelta(days=1),
             "request_key": f"seed:{profile.name}:{scenario}:dispense",
             "notes": "Synthetic local dispensing history fixture; workflow not executed.",

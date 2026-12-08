@@ -21,6 +21,7 @@ from app.database import models as _models  # noqa: F401
 from app.database.base import Base
 from app.database.seed_demo import sample_id
 from app.database.seeding.assets import make_asset
+from app.database.seeding.test_accounts import mapped_uid, user_values
 from app.database.session import engine
 from app.modules.documents import storage
 
@@ -87,6 +88,8 @@ async def _seed(
     tables = Base.metadata.tables
 
     async def add(table_name, values, key=("id",)):
+        if table_name == "users":
+            values = user_values(values)
         table = tables[table_name]
         existing = (
             (await connection.execute(select(table).filter_by(**{k: values[k] for k in key})))
@@ -126,7 +129,7 @@ async def _seed(
             .join(assignments, users.c.id == assignments.c.user_id)
             .join(roles, roles.c.id == assignments.c.role_id)
             .where(
-                users.c.firebase_uid == uid,
+                users.c.firebase_uid == mapped_uid(uid),
                 users.c.status == "active",
                 roles.c.code == role,
                 assignments.c.revoked_at.is_(None),
@@ -146,14 +149,14 @@ async def _seed(
     if doctor_uid == "synthetic:ml26:doctor" and doctor != sample_id("user", "doctor"):
         raise RuntimeError("Synthetic doctor identity collision")
 
-    if patient_uid != "synthetic:ml26:patient":
+    if patient_uid != mapped_uid("synthetic:ml26:patient"):
         if not await connection.scalar(
             select(tables["patient_profiles"].c.user_id).where(
                 tables["patient_profiles"].c.user_id == patient
             )
         ):
             raise RuntimeError("Patient test account must already have a patient profile")
-    if doctor_uid != "synthetic:ml26:doctor":
+    if doctor_uid != mapped_uid("synthetic:ml26:doctor"):
         profile = (
             (
                 await connection.execute(

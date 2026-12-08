@@ -1,5 +1,7 @@
 # MediLink QA seed scenario guide
 
+For real Firebase login aliases, use the [shared 22-account setup](shared-test-accounts.md). The synthetic UID matrix below describes the default mode without `--test-accounts`.
+
 This guide maps the synthetic demo and QA profiles to reproducible backend scenarios. The seeder creates database identities and private files only; it does not create Firebase accounts, passwords, sessions, tokens, or frontend pages.
 
 For setup, commands, reset behavior, and troubleshooting, see [seed-setup.md](seed-setup.md). Use a dedicated migrated local PostgreSQL database and private upload directory.

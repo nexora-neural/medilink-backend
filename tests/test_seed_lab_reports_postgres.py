@@ -153,3 +153,73 @@ class SeedLabReportPostgresTests(IsolatedAsyncioTestCase):
             for row in after_rows
         )
         self.assertEqual(after, before)
+
+    @skipUnless(
+        os.getenv("SHARED_SEED_TEST_DATABASE_URL"),
+        "Set SHARED_SEED_TEST_DATABASE_URL to a fresh migrated database",
+    )
+    async def test_shared_account_states_and_organizations_remain_consistent(self):
+        engine = create_async_engine(os.environ["SHARED_SEED_TEST_DATABASE_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        self.connection = await engine.connect()
+        self.addAsyncCleanup(self.connection.close)
+        transaction = await self.connection.begin()
+        self.addAsyncCleanup(transaction.rollback)
+
+        from app.database.seeding.test_accounts import (
+            ACCOUNTS,
+            bind_accounts,
+            seed_test_applications,
+            verify_test_accounts,
+        )
+
+        profile = PROFILES["demo"]
+        reference = datetime.now(UTC)
+        data = {
+            "accounts": {
+                a.name: {"email": a.email, "uid": f"test-shared-{a.name}"} for a in ACCOUNTS
+            }
+        }
+        with bind_accounts(data, profile.name):
+            await seed_connection(self.connection)
+            accounts = await seed_identities(self.connection, profile)
+            medicines = await seed_catalogue(self.connection, profile)
+            self.assertEqual(medicines, await seed_catalogue(self.connection, profile))
+            for index in range(2):
+                scenario = f"demo:{index:04d}"
+                patient, doctor = accounts["patient"][index], accounts["doctor"][index]
+                await seed(self.connection, reference, patient, doctor, scenario=scenario)
+                await seed_supplemental_journey(
+                    self.connection,
+                    profile,
+                    scenario,
+                    patient,
+                    doctor,
+                    reference,
+                    medicines,
+                )
+            await seed_test_applications(self.connection, profile.name, reference, None)
+            checks = await verify_test_accounts(self.connection, profile.name)
+            self.assertEqual(len(checks), 22)
+            self.assertTrue(all(check["passed"] for check in checks), checks)
+            tables = Base.metadata.tables
+            memberships, organizations = (
+                tables[x]
+                for x in (
+                    "organization_memberships",
+                    "organizations",
+                )
+            )
+            rows = (
+                await self.connection.execute(
+                    select(memberships.c.role, organizations.c.type)
+                    .join(organizations, memberships.c.organization_id == organizations.c.id)
+                    .where(memberships.c.role.in_(("pharmacist", "lab_staff")))
+                )
+            ).all()
+            self.assertTrue(
+                all(
+                    kind == ("pharmacy" if role == "pharmacist" else "laboratory")
+                    for role, kind in rows
+                )
+            )

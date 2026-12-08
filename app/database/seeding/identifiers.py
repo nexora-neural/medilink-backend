@@ -3,7 +3,7 @@
 from uuid import UUID, uuid5
 
 SEED_NAMESPACE = UUID("aa2822ee-0d90-4b95-a2b9-b7b4e82e9c13")
-SEED_VERSION = "2"
+SEED_VERSION = "3"
 
 
 def seed_id(profile: str, kind: str, name: str) -> UUID:

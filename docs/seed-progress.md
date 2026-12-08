@@ -1,4 +1,22 @@
-# MediLink local seeding system — implementation and verification
+# Shared test-account update — 2026-12-08
+
+This update supersedes the historical v2 report below.
+
+- Seed version 3 adds opt-in `--test-accounts`, with 22 shared Gmail alias identities across Patient, Doctor, Pharmacist, Lab Staff, Admin, and Super Admin roles.
+- The named accounts were provisioned in the dedicated Firebase project `project-medilink-a22e7`. Existing unrelated identities were preserved. Passwords are in a restricted local file outside the repository; the checked-in manifest contains UID/email only.
+- Real Firebase email/password authentication succeeded for all 22 accounts. The local `/api/v1/me` check returned 200 with the intended role for 17 active accounts, and expected 403 for five locally suspended accounts.
+- Version-3 shared QA apply: 16,642 owned rows and 500 private files, with 56 automatic integrity/account checks passing. Standalone verification passed 93/93 checks. Reapply created zero rows and files after fixing an unordered medicine-catalogue query to return deterministic IDs.
+- Final focused PostgreSQL/seed suite: 59 passed. Full backend run before the catalogue-order fix: 543 passed, 463 skipped, two previously reproduced baseline failures, and 375 subtests passed. The final focused suite includes a stable-catalogue-order regression assertion.
+- Lint and whitespace checks passed.
+- The actual frontend at localhost:4200 is available and configured for the same Firebase project. The login form was opened, but manual credential entry is pending; no completed browser login, role navigation, cross-account UI data check, email inbox delivery, or privileged MFA flow is claimed.
+- Doctor/professional test states have matching synthetic verification applications/history except not-submitted. Pharmacy A/B and Laboratory A/B have separate valid organization memberships; lab reports and extra dispensing history are distributed across those organizations.
+- A fresh migrated database/storage is required for shared account setup. Version-2 manifests and attempts to rebind existing non-owned users are refused.
+- The isolated version-3 QA database and private storage are retained for the pending browser check. Earlier scratch databases are preserved. Newly provisioned Firebase test users are retained for team reuse.
+- See [shared-test-accounts.md](shared-test-accounts.md) for the developer commands and operator provisioning boundaries.
+
+---
+
+# Historical v2 implementation and verification
 
 ## Branch and baseline
 

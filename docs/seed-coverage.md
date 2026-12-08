@@ -1,4 +1,8 @@
-# Seed-system coverage and verification evidence
+# Current shared-account coverage
+
+The version-3 shared-account update and real Firebase authentication results are recorded in [seed-progress.md](seed-progress.md). The new frontend checkout has a functioning login form at localhost:4200. Browser login and inbox/MFA checks are still pending. The separate opt-in operator provisioner writes the requested test identities to Firebase; the local seed CLI itself performs no Firebase writes. The matrix below records the earlier dataset/API coverage and its historical boundaries.
+
+## Dataset coverage and verification evidence
 
 This matrix separates generated data from evidence that a backend workflow was exercised.
 

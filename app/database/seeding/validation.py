@@ -14,6 +14,7 @@ from app.database.seed_synthetic_journeys import demo_id
 from app.database.seeding.assets import planned_assets
 from app.database.seeding.identifiers import seed_id
 from app.database.seeding.profiles import SeedProfile
+from app.database.seeding.test_accounts import mapped_uid
 
 
 def _expected_ids(profile: SeedProfile) -> dict[str, list]:
@@ -343,7 +344,7 @@ async def verify_profile(
             }
         )
 
-    empty_patient_uid = f"seed:{profile.name}:patient:998"
+    empty_patient_uid = mapped_uid(f"seed:{profile.name}:patient:998")
     empty_patient_id = await connection.scalar(
         select(user_table.c.id).where(user_table.c.firebase_uid == empty_patient_uid)
     )
@@ -377,9 +378,7 @@ async def verify_profile(
             for column in patient_columns:
                 empty_patient_rows += int(
                     await connection.scalar(
-                        select(func.count())
-                        .select_from(table)
-                        .where(column == empty_patient_id)
+                        select(func.count()).select_from(table).where(column == empty_patient_id)
                     )
                     or 0
                 )

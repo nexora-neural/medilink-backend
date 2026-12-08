@@ -180,6 +180,13 @@ Choose the qa profile for the larger dataset. The CLI checks local target settin
 Read the [developer setup and safety guide](docs/seed-setup.md), [QA scenario guide](docs/seed-qa-guide.md), and [coverage evidence](docs/seed-coverage.md) before applying a profile. Reset is guarded by database history-retention rules; use a fresh dedicated database if append-only decisions prevent full deletion.
 
 
+For the shared 22-account Firebase/UI setup, see [shared test accounts](docs/shared-test-accounts.md). After prerequisites and a fresh database are ready:
+
+```sh
+python -m app.database.seed --profile qa --test-accounts --apply
+python -m app.database.seed --profile qa --test-accounts --verify
+```
+
 ### Local Firebase test-account role seeding
 
 Each developer can link an existing shared Firebase test account to their own local

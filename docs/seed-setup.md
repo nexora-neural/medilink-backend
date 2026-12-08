@@ -1,6 +1,6 @@
 # MediLink local development and QA seed setup
 
-This guide describes the local synthetic-data seeder in app.database.seed. It creates deterministic database records and private document fixtures for development and QA. It does not create Firebase users, send messages, call external APIs, or write to a shared environment.
+This guide describes the local synthetic-data seeder in app.database.seed. It creates deterministic database records and private document fixtures for development and QA. The seed CLI makes local database/storage changes only. The separate opt-in operator provisioning command can create Firebase test identities; see [shared test accounts](shared-test-accounts.md).
 
 ## Profiles and measured first-run volume
 
@@ -141,6 +141,8 @@ python -m app.database.seed --profile demo --reset --confirm-reset
 To get a completely clean profile, create a new dedicated local database and a new private directory, apply migrations, and seed that profile there. A confirmed reset can execute only when no append-only rows prevent it; it does not promise that every profile can be fully deleted.
 
 ## Optional Firebase test-project setup
+
+For the default 22-account setup and two-command developer workflow, use [shared-test-accounts.md](shared-test-accounts.md). The older patient/doctor map below remains supported separately.
 
 The seed CLI itself needs no Firebase settings and makes no Firebase requests. For a separate interactive authentication test, use a dedicated Firebase test project and its existing test accounts. Configure the backend's Firebase project ID and local Application Default Credentials only when the API needs to verify a test token. The legacy test-account sign-in helper may also need the test project's Web API key. Keep service-account files and API configuration out of source control, restrict them to the test project, and never point a test flow at production. No Firebase configuration, user creation, or login was performed for this seed goal.
 

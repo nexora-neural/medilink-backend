@@ -7,6 +7,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import text
 
+from app.database.seeding.test_accounts import user_values, verification_for
 from app.database.session import engine
 
 NAMESPACE = UUID("d4f5a904-3fd1-4f21-a2e6-f069cb9d94ba")
@@ -50,10 +51,13 @@ async def seed_connection(connection, tracker=None) -> None:
     for role, status in USERS:
         uid = f"synthetic:ml26:{role}"
         user_id = sample_id("user", role)
+        values = user_values({"firebase_uid": uid, "status": status})
+        uid = values["firebase_uid"]
+        status = values["status"]
         result = await connection.execute(
             text(
-                "INSERT INTO users (id, firebase_uid, display_name, status) "
-                "VALUES (:id, :uid, :name, CAST(:status AS account_status)) "
+                "INSERT INTO users (id, firebase_uid, display_name, status, email) "
+                "VALUES (:id, :uid, :name, CAST(:status AS account_status), :email) "
                 "ON CONFLICT (firebase_uid) DO NOTHING"
             ),
             {
@@ -61,6 +65,7 @@ async def seed_connection(connection, tracker=None) -> None:
                 "uid": uid,
                 "name": f"Synthetic {role.replace('_', ' ').title()}",
                 "status": status,
+                "email": values.get("email"),
             },
         )
         if tracker is not None and result.rowcount:
@@ -90,6 +95,7 @@ async def seed_connection(connection, tracker=None) -> None:
         elif tracker is not None:
             tracker.record_existing()
     for role, status in VERIFICATIONS:
+        status = verification_for(f"synthetic:ml26:{role}", status)
         application_id = sample_id("verification", role)
         reviewed = status != "pending"
         result = await connection.execute(
