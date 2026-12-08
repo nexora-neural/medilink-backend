@@ -337,9 +337,29 @@ async def _seed_applications(connection, profile, professional_ids, now, tracker
         if application is not None:
             application_rows.append(application)
 
+    application_professionals = professional_ids
+    if enabled():
+        # Do not create a submitted application for an account explicitly seeded
+        # as not_submitted. For shared test identities, supplemental applications
+        # should reflect the account's verification state instead of assigning a
+        # conflicting random decision that can appear as the latest application.
+        application_professionals = [
+            row for row in professional_ids if row[2] != "not_submitted"
+        ]
+        if not application_professionals:
+            raise RuntimeError("Synthetic professional accounts are missing")
+
     for index in range(missing):
-        user_id, role, _ = professional_ids[index % len(professional_ids)]
-        status = ("pending", "approved", "rejected", "more_info_requested", "suspended")[index % 5]
+        user_id, role, verification_status = application_professionals[
+            index % len(application_professionals)
+        ]
+        status = (
+            verification_status
+            if enabled()
+            else ("pending", "approved", "rejected", "more_info_requested", "suspended")[
+                index % 5
+            ]
+        )
         application_id = seed_id(profile.name, "verification-application", f"{index:04d}")
         await _insert_if_missing(
             connection,

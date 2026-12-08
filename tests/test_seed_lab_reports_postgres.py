@@ -169,6 +169,7 @@ class SeedLabReportPostgresTests(IsolatedAsyncioTestCase):
         from app.database.seeding.test_accounts import (
             ACCOUNTS,
             bind_accounts,
+            mapped_uid,
             seed_test_applications,
             verify_test_accounts,
         )
@@ -203,6 +204,31 @@ class SeedLabReportPostgresTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(checks), 22)
             self.assertTrue(all(check["passed"] for check in checks), checks)
             tables = Base.metadata.tables
+            for account in ACCOUNTS:
+                if account.verification is None:
+                    continue
+                user_id = await self.connection.scalar(
+                    select(tables["users"].c.id).where(
+                        tables["users"].c.firebase_uid
+                        == mapped_uid(account.source.format(profile=profile.name))
+                    )
+                )
+                applications = (
+                    await self.connection.execute(
+                        select(
+                            tables["verification_applications"].c.status,
+                            tables["verification_applications"].c.submitted_at,
+                        )
+                        .where(tables["verification_applications"].c.user_id == user_id)
+                        .order_by(tables["verification_applications"].c.submitted_at.desc())
+                    )
+                ).all()
+                if account.verification == "not_submitted":
+                    self.assertEqual(applications, [], account.name)
+                else:
+                    self.assertTrue(applications, account.name)
+                    self.assertEqual(applications[0].status, account.verification, account.name)
+
             memberships, organizations = (
                 tables[x]
                 for x in (
