@@ -130,34 +130,46 @@ class DemoSeedPostgresTests(IsolatedAsyncioTestCase):
             len([r for r in after["grant_categories"] if r.grant_id == grant["id"]]), 5
         )
         share = (
-            await self.connection.execute(
-                select(tables["prescription_shares"]).where(
-                    tables["prescription_shares"].c.id == demo_id("historical-share")
+            (
+                await self.connection.execute(
+                    select(tables["prescription_shares"]).where(
+                        tables["prescription_shares"].c.id == demo_id("historical-share")
+                    )
                 )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         self.assertEqual(share["status"], "revoked")
         self.assertEqual(share["patient_user_id"], patient)
         self.assertIsNotNone(share["revoked_at"])
         event = (
-            await self.connection.execute(
-                select(tables["dispensing_events"]).where(
-                    tables["dispensing_events"].c.id == demo_id("historical-dispensing")
+            (
+                await self.connection.execute(
+                    select(tables["dispensing_events"]).where(
+                        tables["dispensing_events"].c.id == demo_id("historical-dispensing")
+                    )
                 )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         self.assertEqual(
             (event["prescription_id"], event["share_id"]),
             (demo_id("prescription"), demo_id("historical-share")),
         )
         self.assertEqual(event["pharmacist_user_id"], demo_id("pharmacist"))
         dispensing_item = (
-            await self.connection.execute(
-                select(tables["dispensing_items"]).where(
-                    tables["dispensing_items"].c.id == demo_id("historical-dispensing-item")
+            (
+                await self.connection.execute(
+                    select(tables["dispensing_items"]).where(
+                        tables["dispensing_items"].c.id == demo_id("historical-dispensing-item")
+                    )
                 )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         self.assertEqual(
             (dispensing_item["event_id"], dispensing_item["prescription_item_id"]),
             (demo_id("historical-dispensing"), demo_id("item")),
@@ -639,6 +651,7 @@ class DemoSeedPostgresTests(IsolatedAsyncioTestCase):
 
     async def test_cli_removes_new_file_when_database_seed_fails(self):
         import asyncio
+        import stat
         import sys
         import tempfile
         from pathlib import Path
@@ -675,7 +688,10 @@ class DemoSeedPostgresTests(IsolatedAsyncioTestCase):
             _, stderr = await process.communicate()
             self.assertNotEqual(process.returncode, 0)
             self.assertIn(b"test account", stderr)
-            self.assertEqual(list(Path(directory).iterdir()), [])
+            entries = list(Path(directory).iterdir())
+            self.assertEqual([entry.name for entry in entries], [".backup-consistency.lock"])
+            self.assertTrue(stat.S_ISREG(entries[0].stat().st_mode))
+            self.assertEqual(entries[0].stat().st_mode & 0o777, 0o600)
 
     async def test_rejects_existing_clinical_record_with_other_author(self):
         await seed(self.connection, datetime.now(UTC))

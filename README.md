@@ -163,17 +163,29 @@ The store keeps one row per hashed quota key and resets it on use. If operating 
 Register models in `app/database/models.py` and generate revisions with `python -m alembic revision --autogenerate -m "describe change"` against an up-to-date development database. The Alembic PostgreSQL enum extension generates enum changes for new revisions; it does not repair existing revisions. For newly declared PostgreSQL enums, omit `create_type=False` in the model: the extension adds it to generated migrations. With extension version 1.11.0, explicitly setting it on the model can generate a duplicate keyword and invalid Python. Unused enum types are not automatically dropped. Review generated revisions, especially shared enums and value changes, and verify upgrade and downgrade on a disposable PostgreSQL database before merging.
 
 
-### Synthetic development roles and verification examples
+### Unified local demo and QA seed profiles
 
-After applying all Alembic migrations, run `python -m app.database.seed_demo --apply`
-to add six synthetic identities and pending, approved and suspended verification examples.
-The seed is intended for local, development and test environments only. It uses synthetic
-Firebase identifiers and creates no Firebase accounts or login credentials. Existing records
-are not overwritten; rerunning the command does not duplicate the seeded identities.
-The verification tables from the verification migration must be present first.
+Use the local-only CLI after configuring an isolated PostgreSQL database and private upload directory in .env:
 
-For connected synthetic clinical records, report files and local test account options, see
-[the synthetic demo seed guide](docs/synthetic-demo-records.md).
+~~~sh
+python -m alembic upgrade head
+python -m app.database.seed --list-profiles
+python -m app.database.seed --profile demo --dry-run --json
+python -m app.database.seed --profile demo --apply
+python -m app.database.seed --profile demo --verify --json
+~~~
+
+Choose the qa profile for the larger dataset. The CLI checks local target settings and migration heads, supports deterministic repeat runs, and tracks only its owned rows/files. It creates fictional database records and private synthetic documents; it does not create or modify Firebase accounts, store credentials, or provide live login identities.
+
+Read the [developer setup and safety guide](docs/seed-setup.md), [QA scenario guide](docs/seed-qa-guide.md), and [coverage evidence](docs/seed-coverage.md) before applying a profile. Reset is guarded by database history-retention rules; use a fresh dedicated database if append-only decisions prevent full deletion.
+
+
+For the shared 22-account Firebase/UI setup, see [shared test accounts](docs/shared-test-accounts.md). After prerequisites and a fresh database are ready:
+
+```sh
+python -m app.database.seed --profile qa --test-accounts --apply
+python -m app.database.seed --profile qa --test-accounts --verify
+```
 
 ### Local Firebase test-account role seeding
 
