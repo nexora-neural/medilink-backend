@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastapi import Request
 from sqlalchemy import event, text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
@@ -107,6 +108,7 @@ class RequestAuditAsyncSession(AsyncSession):
 
     sync_session_class = RequestAuditSyncSession
 
+
 engine = create_async_engine(
     DB_URL,
     pool_size=DB_POOL_SIZE,
@@ -144,3 +146,29 @@ async def check_database_connection() -> None:
         await connection.execute(text("SELECT 1"))
 
 
+def is_database_unavailable(error: Exception) -> bool:
+    """Recognize connection failures without exposing or reclassifying SQL errors."""
+    seen: set[int] = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, DBAPIError):
+            if current.connection_invalidated:
+                return True
+            original = current.orig
+            state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+            if isinstance(state, str) and (
+                state.startswith("08") or state in {"57P01", "57P02", "57P03"}
+            ):
+                return True
+            if isinstance(original, (ConnectionError, TimeoutError)):
+                return True
+        if isinstance(current, (ConnectionError, TimeoutError, OSError)):
+            trace = current.__traceback__
+            while trace is not None:
+                module = trace.tb_frame.f_globals.get("__name__", "")
+                if module.startswith(("sqlalchemy.", "asyncpg.")):
+                    return True
+                trace = trace.tb_next
+        current = current.__cause__ or current.__context__
+    return False

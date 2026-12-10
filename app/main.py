@@ -17,7 +17,7 @@ from app.core.rate_limits import (
     rate_limit_unavailable_handler,
 )
 from app.database import models as _models  # noqa: F401 - register ORM metadata
-from app.database.session import close_db, init_db
+from app.database.session import close_db, init_db, is_database_unavailable
 from app.modules.audit.service import RequestAuditUnavailable, record_api_request
 from app.modules.documents.errors import (
     DocumentError,
@@ -65,17 +65,30 @@ async def assign_request_id(request: Request, call_next):
 
     try:
         response = await call_next(request)
-    except Exception:
-        logger.error("Unhandled API error (request_id=%s)", request_id)
-        response = JSONResponse(
-            status_code=500,
-            content={
-                "code": "INTERNAL_ERROR",
-                "message": "Internal server error.",
-                "field_errors": {},
-                "request_id": request_id,
-            },
-        )
+    except Exception as exc:
+        if is_database_unavailable(exc):
+            logger.error("Database unavailable (request_id=%s)", request_id)
+            request.state.database_unavailable = True
+            response = JSONResponse(
+                status_code=503,
+                content={
+                    "code": "SERVICE_UNAVAILABLE",
+                    "message": "Database is temporarily unavailable.",
+                    "field_errors": {},
+                    "request_id": request_id,
+                },
+            )
+        else:
+            logger.error("Unhandled API error (request_id=%s)", request_id)
+            response = JSONResponse(
+                status_code=500,
+                content={
+                    "code": "INTERNAL_ERROR",
+                    "message": "Internal server error.",
+                    "field_errors": {},
+                    "request_id": request_id,
+                },
+            )
 
     response.headers["X-Request-ID"] = request_id
     if response.status_code >= 400:
@@ -89,6 +102,8 @@ async def assign_request_id(request: Request, call_next):
             try:
                 await record_api_request(request, response)
             except RequestAuditUnavailable:
+                if getattr(request.state, "database_unavailable", False):
+                    return response
                 cors_headers = {
                     name: value
                     for name, value in response.headers.items()
@@ -226,4 +241,3 @@ app.include_router(fhir_router)
 async def health_check() -> dict[str, str]:
     """Return API process health without exposing configuration or secrets."""
     return {"status": "ok"}
-
