@@ -22,10 +22,12 @@ class HealthApiTests(IsolatedAsyncioTestCase):
             return await client.get(path)
 
     async def test_api_health_returns_success(self):
-        response = await self.request("/health")
+        with patch("app.main.record_api_request", new_callable=AsyncMock) as audit_request:
+            response = await self.request("/health")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
+        audit_request.assert_awaited_once()
 
     async def test_database_health_uses_synthetic_success_fixture(self):
         synthetic_check = synthetic_database_check()
