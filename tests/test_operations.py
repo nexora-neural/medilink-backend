@@ -296,11 +296,19 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(response.status_code, 422)
 
-    async def test_all_six_routes_registered(self):
+    async def test_all_expected_routes_are_registered(self):
         paths = self.app.openapi()["paths"]
+        expected_paths = {
+            "/api/v1/admin/operations",
+            "/api/v1/admin/operations/reminder-health",
+            "/api/v1/admin/jobs",
+            "/api/v1/admin/jobs/{job_id}/retry",
+            "/api/v1/admin/audit-events",
+            "/api/v1/patients/{patient_id}/activity",
+            "/api/v1/admin/backups",
+        }
 
-        self.assertEqual(len(paths), 6)
-        self.assertIn("/api/v1/admin/backups", paths)
+        self.assertEqual(set(paths), expected_paths)
         self.assertEqual(
             set(paths["/api/v1/admin/audit-events"]),
             {"get"},

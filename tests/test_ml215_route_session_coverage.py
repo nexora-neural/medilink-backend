@@ -11,7 +11,6 @@ from app.main import app
 HEALTH_OPERATIONS_WITHOUT_REQUEST_SESSIONS = {
     ("GET", "/api/v1/health/database"),
     ("GET", "/health"),
-    ("GET", "/health/database"),
 }
 
 
