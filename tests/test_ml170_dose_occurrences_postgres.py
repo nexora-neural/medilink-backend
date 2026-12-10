@@ -176,16 +176,24 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             headers={"Idempotency-Key": "ml215-dose-correction-key"},
         )
         self.assertEqual(correction.status_code, 201, correction.text)
-        logs = (await self.db.scalars(select(MedicationLog).where(
-            MedicationLog.dose_occurrence_id == occurrence.id
-        ))).all()
+        logs = (
+            await self.db.scalars(
+                select(MedicationLog).where(MedicationLog.dose_occurrence_id == occurrence.id)
+            )
+        ).all()
         self.assertEqual(len(logs), 2)
-        events = (await self.db.scalars(select(AuditEvent).where(
-            AuditEvent.target_id.in_([row.id for row in logs]),
-            AuditEvent.action.in_(["medication_log.created", "medication_log.corrected"]),
-        ))).all()
-        self.assertCountEqual([event.action for event in events],
-                              ["medication_log.created", "medication_log.corrected"])
+        events = (
+            await self.db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.target_id.in_([row.id for row in logs]),
+                    AuditEvent.action.in_(["medication_log.created", "medication_log.corrected"]),
+                )
+            )
+        ).all()
+        self.assertCountEqual(
+            [event.action for event in events],
+            ["medication_log.created", "medication_log.corrected"],
+        )
         for event in events:
             self.assertEqual(event.metadata_, {"dose_occurrence_id": str(occurrence.id)})
             self.assertNotIn("Synthetic private reason", str(event.metadata_))
@@ -369,16 +377,24 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
         item = PrescriptionItem(
             prescription_id=self.prescription.id,
             medicine_name_snapshot="Synthetic second medicine",
-            dose_text="Synthetic dose", frequency="daily", duration_days=13, is_prn=False,
+            dose_text="Synthetic dose",
+            frequency="daily",
+            duration_days=13,
+            is_prn=False,
         )
         self.db.add(item)
         await self.db.flush()
         second = MedicationSchedule(
-            id=uuid4(), prescription_item_id=item.id, patient_user_id=self.patient.id,
-            timezone="UTC", starts_at=first.starts_at, ends_at=first.ends_at,
+            id=uuid4(),
+            prescription_item_id=item.id,
+            patient_user_id=self.patient.id,
+            timezone="UTC",
+            starts_at=first.starts_at,
+            ends_at=first.ends_at,
             confirmed_at=first.confirmed_at,
             occurrences_generated_through=first.occurrences_generated_through,
-            status="active", version=1,
+            status="active",
+            version=1,
         )
         self.db.add(second)
         await self.db.flush()
@@ -389,9 +405,9 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             await self.db.commit()
         for schedule in (first, second):
             count = await self.db.scalar(
-                select(func.count()).select_from(DoseOccurrence).where(
-                    DoseOccurrence.schedule_id == schedule.id
-                )
+                select(func.count())
+                .select_from(DoseOccurrence)
+                .where(DoseOccurrence.schedule_id == schedule.id)
             )
             self.assertGreater(count, 0)
 
@@ -409,9 +425,12 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             await process_active_schedules(self.db, now=instant)
             await self.db.commit()
         self.assertEqual(
-            await self.db.scalar(select(func.count()).select_from(Notification).where(
-                Notification.related_id == occurrence.id
-            )), 1
+            await self.db.scalar(
+                select(func.count())
+                .select_from(Notification)
+                .where(Notification.related_id == occurrence.id)
+            ),
+            1,
         )
         await self.db.refresh(occurrence)
         self.assertIsNone(occurrence.snoozed_until)
@@ -533,15 +552,11 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
         accepted = await self.snooze(eligible.id, exact_limit + timedelta(hours=24))
         self.assertEqual(accepted.status_code, 201, accepted.text)
 
-        due = await self.add_occurrence(
-            schedule_id, self.now - timedelta(minutes=2), status="due"
-        )
+        due = await self.add_occurrence(schedule_id, self.now - timedelta(minutes=2), status="due")
         due_snooze = await self.snooze(due.id, self.now + timedelta(minutes=10))
         self.assertEqual(due_snooze.status_code, 201, due_snooze.text)
 
-        future = await self.add_occurrence(
-            schedule_id, self.now + timedelta(hours=1), status="due"
-        )
+        future = await self.add_occurrence(schedule_id, self.now + timedelta(hours=1), status="due")
         self.assertEqual(
             (await self.snooze(future.id, self.now + timedelta(hours=2))).status_code, 409
         )
@@ -633,13 +648,73 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
         self.assertIsNone(occurrence.snoozed_until)
 
     async def test_dst_wall_clock_policy(self):
-        # New York skips 02:30 on spring-forward and repeats 01:30 in autumn.
-        spring_time = _local_instant(
-            date(2026, 3, 8), time(2, 30), ZoneInfo("America/New_York")
+        # Resolve the gap forward and retain the earlier autumn offset.
+        spring_time = _local_instant(date(2026, 3, 8), time(2, 30), ZoneInfo("America/New_York"))
+        self.assertEqual(spring_time, datetime(2026, 3, 8, 7, 30, tzinfo=UTC))
+        self.assertEqual(spring_time.astimezone(ZoneInfo("America/New_York")).hour, 3)
+        self.assertEqual(
+            _local_instant(date(2026, 3, 9), time(2, 30), ZoneInfo("America/New_York")),
+            datetime(2026, 3, 9, 6, 30, tzinfo=UTC),
         )
-        self.assertIsNone(spring_time)
+        self.assertEqual(
+            _local_instant(date(2026, 10, 4), time(2, 15), ZoneInfo("Australia/Lord_Howe")),
+            datetime(2026, 10, 3, 15, 45, tzinfo=UTC),
+        )
         earlier = _local_instant(date(2026, 11, 1), time(1, 30), ZoneInfo("America/New_York"))
         self.assertEqual(earlier, datetime(2026, 11, 1, 5, 30, tzinfo=UTC))
+
+    async def test_spring_gap_occurrence_and_reminder_are_retry_safe(self):
+        schedule_id = await self.create_schedule()
+        schedule = await self.db.get(MedicationSchedule, schedule_id)
+        instant = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+        schedule.timezone = "America/New_York"
+        schedule.starts_at = instant - timedelta(days=1)
+        schedule.ends_at = instant + timedelta(days=3)
+        schedule.confirmed_at = schedule.starts_at
+        schedule.occurrences_generated_through = schedule.starts_at
+        schedule_time = await self.db.scalar(
+            select(ScheduleTime).where(ScheduleTime.schedule_id == schedule_id)
+        )
+        schedule_time.time_of_day = time(2, 30)
+        await self.db.commit()
+
+        for _ in range(2):
+            await process_active_schedules(self.db, now=instant)
+            await self.db.commit()
+            occurrences = (
+                await self.db.scalars(
+                    select(DoseOccurrence).where(
+                        DoseOccurrence.schedule_id == schedule_id,
+                        DoseOccurrence.scheduled_for == instant,
+                    )
+                )
+            ).all()
+            self.assertEqual(len(occurrences), 1)
+            self.assertEqual(
+                occurrences[0]
+                .scheduled_for.astimezone(ZoneInfo("America/New_York"))
+                .strftime("%Y-%m-%d %H:%M"),
+                "2026-03-08 03:30",
+            )
+            notifications = await self.db.scalar(
+                select(func.count())
+                .select_from(Notification)
+                .where(
+                    Notification.related_id == occurrences[0].id,
+                    Notification.notification_type == "dose_reminder",
+                )
+            )
+            self.assertEqual(notifications, 1)
+
+        next_day = datetime(2026, 3, 9, 6, 30, tzinfo=UTC)
+        self.assertIsNotNone(
+            await self.db.scalar(
+                select(DoseOccurrence.id).where(
+                    DoseOccurrence.schedule_id == schedule_id,
+                    DoseOccurrence.scheduled_for == next_day,
+                )
+            )
+        )
 
 
 @skipUnless(
@@ -697,9 +772,7 @@ class DoseOccurrenceConcurrencyTests(IsolatedAsyncioTestCase):
             self.scheduled_for = (now - timedelta(minutes=5)).replace(second=0, microsecond=0)
             schedule.occurrences_generated_through = self.scheduled_for - timedelta(seconds=1)
             session.add(
-                ScheduleTime(
-                    schedule_id=self.schedule_id, time_of_day=self.scheduled_for.time()
-                )
+                ScheduleTime(schedule_id=self.schedule_id, time_of_day=self.scheduled_for.time())
             )
             await session.commit()
 

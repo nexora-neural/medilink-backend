@@ -27,13 +27,11 @@ MAX_CATCH_UP_DAYS = 31
 REMINDER_GRACE = timedelta(minutes=15)
 
 
-def _local_instant(day: date, at: time, zone: ZoneInfo) -> datetime | None:
-    """Resolve a wall-clock dose time; skip nonexistent DST times, choose fold 0."""
+def _local_instant(day: date, at: time, zone: ZoneInfo) -> datetime:
+    """Resolve local time using the earlier offset, including across a DST gap."""
     local_naive = datetime.combine(day, at)
     local = local_naive.replace(tzinfo=zone, fold=0)
     instant = local.astimezone(UTC)
-    if instant.astimezone(zone).replace(tzinfo=None) != local_naive:
-        return None
     return instant
 
 
@@ -173,7 +171,7 @@ async def process_active_schedules(
                 day = start_day + timedelta(days=offset)
                 for schedule_time in schedule_times:
                     instant = _local_instant(day, schedule_time, zone)
-                    if instant is None or instant < start or instant > through:
+                    if instant < start or instant > through:
                         continue
                     if schedule.ends_at is not None and instant >= schedule.ends_at:
                         continue
