@@ -90,6 +90,18 @@ async def assign_request_id(request: Request, call_next):
                 },
             )
 
+    # Errors created here bypass the inner CORS middleware.
+    origin = request.headers.get("origin")
+    if origin in settings.cors_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Expose-Headers"] = (
+            "X-Request-ID, Retry-After, Content-Disposition"
+        )
+        if "origin" not in {
+            value.strip().lower() for value in response.headers.get("Vary", "").split(",")
+        }:
+            response.headers.add_vary_header("Origin")
+
     response.headers["X-Request-ID"] = request_id
     if response.status_code >= 400:
         response.headers["Cache-Control"] = "no-store"

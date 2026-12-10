@@ -5,6 +5,7 @@ from uuid import uuid4
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.core.config import settings
 from app.database.session import get_session, is_database_unavailable
 from app.main import app
 from app.modules.audit.service import RequestAuditUnavailable
@@ -69,3 +70,23 @@ class DatabaseUnavailableTests(IsolatedAsyncioTestCase):
             is_database_unavailable(IntegrityError(None, None, Exception("constraint")))
         )
         self.assertFalse(is_database_unavailable(OSError("storage failure")))
+
+    async def test_database_failure_cors_for_allowed_and_disallowed_origins(self):
+        with (
+            patch("app.api.router.check_database_connection", AsyncMock(side_effect=db_failure())),
+            patch("app.main.record_api_request", AsyncMock(side_effect=RequestAuditUnavailable())),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                allowed = await client.get(
+                    "/api/v1/health/database", headers={"Origin": settings.cors_origins[0]}
+                )
+                denied = await client.get(
+                    "/api/v1/health/database", headers={"Origin": "https://untrusted.invalid"}
+                )
+        self.assertEqual(allowed.status_code, 503)
+        self.assertEqual(allowed.headers["access-control-allow-origin"], settings.cors_origins[0])
+        self.assertIn("x-request-id", allowed.headers["access-control-expose-headers"].lower())
+        self.assertEqual(denied.status_code, 503)
+        self.assertNotIn("access-control-allow-origin", denied.headers)
