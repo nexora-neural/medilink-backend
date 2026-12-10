@@ -53,8 +53,9 @@ cleared. Repeated passes cannot duplicate an already delivered reminder.
 When snoozed before the first reminder, the snoozed delivery replaces the original
 reminder; a later pass does not send the original as well.
 
-The worker skips nonexistent wall-clock times on daylight-saving transitions and
-uses the earlier offset for ambiguous local times. It does not send reminders for
+The worker shifts nonexistent wall-clock times forward by the actual daylight-saving
+gap and uses the earlier offset for ambiguous local times. Subsequent days retain
+the original local schedule. It does not send reminders for
 paused, terminal or course-expired schedules, or schedules on inactive prescriptions.
 Reminders older than 15 minutes are skipped while occurrence history still catches up. Resume starts generation at the
 resume instant and does not backfill occurrences or initial reminders for doses
