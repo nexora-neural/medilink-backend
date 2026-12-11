@@ -12,6 +12,7 @@ from app.modules.audit.service import append_event
 from app.modules.clinical_records.repository import current_roles
 from app.modules.dispensing.models import DispensingEventsModel, DispensingItemsModel
 from app.modules.identity.models import User
+from app.modules.notifications.repository import create_notification
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.prescriptions.lifecycle import fail
@@ -176,6 +177,16 @@ async def claim(db, actor, request, payload):
     share.claimed_at, share.status = now, "claimed"
     await db.flush()
     await audit(db, actor, request, share, "claimed")
+    await create_notification(
+        db,
+        user_id=share.patient_user_id,
+        notification_type="prescription_share_claimed",
+        title="Pharmacy is waiting for your confirmation",
+        body="A pharmacist has claimed your prescription share code. Open Prescription sharing to verify the pharmacy and confirm access.",
+        related_type="prescription_share",
+        related_id=share.id,
+        dedupe_key=f"prescription_share_claimed:{share.id}",
+    )
     result = await detail(db, share)
     await db.commit()
     return result
