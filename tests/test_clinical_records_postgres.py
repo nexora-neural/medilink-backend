@@ -204,6 +204,8 @@ class ClinicalPostgresTests(IsolatedAsyncioTestCase):
     async def test_doctor_all_types_roundtrip_without_overwriting_other_authors(self):
         original = (await self.post()).json()
         _, consultation = await self.context()
+        self.doctor.display_name = "Dr. Synthetic Author"
+        await self.db.commit()
         self.actor = self.doctor
         for kind in ("condition", "diagnosis", "allergy", "note"):
             body = self.body | {"type": kind, "consultation_id": str(consultation.id)}
@@ -213,6 +215,11 @@ class ClinicalPostgresTests(IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["recorded_by"], str(self.doctor.id))
             self.assertEqual(response.json()["description"], body["description"])
             self.assertEqual(response.json()["clinical_code"], body["clinical_code"])
+        listing = await self.client.get(self.path)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        names = {row["recorded_by"]: row["recorded_by_name"] for row in listing.json()["items"]}
+        self.assertEqual(names[str(self.doctor.id)], "Dr. Synthetic Author")
+        self.assertIsNone(names[str(self.patient.id)])
         detail = await self.client.get(f"/api/v1/clinical-records/{original['id']}")
         self.assertEqual(detail.json(), original)
         for verb in (self.client.put, self.client.patch, self.client.delete):
