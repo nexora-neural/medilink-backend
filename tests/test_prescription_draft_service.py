@@ -190,7 +190,8 @@ class PrescriptionDraftServiceTests(IsolatedAsyncioTestCase):
                     payload=self.payload,
                 )
 
-        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(caught.exception.status_code, 404)
+        self.assertEqual(caught.exception.detail["code"], "RESOURCE_NOT_FOUND")
         delete_items.assert_not_awaited()
         self.session.commit.assert_not_awaited()
         self.session.rollback.assert_awaited_once()
