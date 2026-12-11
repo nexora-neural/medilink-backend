@@ -53,7 +53,7 @@ def _detect_media_type(file: BinaryIO) -> str | None:
         file.seek(0)
 
         if header == b"%PDF-":
-            reader = PdfReader(file, strict=True)
+            reader = PdfReader(file, strict=False)
             if not reader.is_encrypted and len(reader.pages) > 0:
                 return "application/pdf"
             return None

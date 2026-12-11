@@ -28,6 +28,7 @@ from app.modules.clinical_records.schemas import (
     RecordCorrectionsReadPage,
 )
 from app.modules.identity.models import User
+from app.modules.notifications.repository import create_notification
 from app.modules.profiles.models import PatientProfile
 
 
@@ -498,6 +499,17 @@ async def create_record(
             request_id=request_id,
             metadata={"type": body.type, "source": source},
         )
+        if source == "doctor" and actor.id != patient_id:
+            await create_notification(
+                db,
+                user_id=patient_id,
+                notification_type="clinical_record_added",
+                title="New medical record added",
+                body=f"Your doctor added a new {body.type.replace('_', ' ')} record to your medical history.",
+                related_type="clinical_record",
+                related_id=response.id,
+                dedupe_key=f"clinical_record_added:{response.id}",
+            )
         await db.commit()
         return response
     except Exception:

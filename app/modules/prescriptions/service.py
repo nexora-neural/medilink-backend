@@ -22,6 +22,7 @@ from app.modules.documents.models import Document
 from app.modules.identity.auth import AuthenticationError
 from app.modules.identity.models import User
 from app.modules.identity.repository import get_roles
+from app.modules.notifications.repository import create_notification
 from app.modules.organizations.models import (
     Organization,
     OrganizationMembership,
@@ -1423,6 +1424,17 @@ async def issue_prescription(
                 "item_count": len(content.items),
                 **({"supersedes_id": str(predecessor.id)} if predecessor is not None else {}),
             },
+        )
+
+        await create_notification(
+            session,
+            user_id=prescription.patient_user_id,
+            notification_type="prescription_issued",
+            title="New prescription issued",
+            body="Your doctor has issued a new prescription. You can view it in Prescriptions or share it with a pharmacy.",
+            related_type="prescription",
+            related_id=prescription.id,
+            dedupe_key=f"prescription_issued:{prescription.id}",
         )
 
         result = await build_prescription_detail(session, prescription)

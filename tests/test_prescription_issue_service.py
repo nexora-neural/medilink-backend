@@ -78,6 +78,7 @@ class PrescriptionIssueServiceTests(IsolatedAsyncioTestCase):
             )
         )
         self.audit = self.enterContext(patch.object(service, "append_event", AsyncMock()))
+        self.notify = self.enterContext(patch.object(service, "create_notification", AsyncMock()))
 
     async def issue(self, expected_version=None):
         return await service.issue_prescription(
@@ -113,6 +114,9 @@ class PrescriptionIssueServiceTests(IsolatedAsyncioTestCase):
         self.references.assert_awaited_once()
         self.session.flush.assert_awaited_once()
         self.audit.assert_awaited_once()
+        self.notify.assert_awaited_once()
+        self.assertEqual(self.notify.await_args.kwargs["notification_type"], "prescription_issued")
+        self.assertEqual(self.notify.await_args.kwargs["user_id"], self.prescription.patient_user_id)
 
         event = self.audit.await_args.kwargs
         self.assertEqual(event["action"], "prescription.issued")
@@ -133,6 +137,7 @@ class PrescriptionIssueServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.prescription.issued_at, issued_at)
         self.assertEqual(self.access.await_count, 3)
         self.audit.assert_awaited_once()
+        self.notify.assert_awaited_once()
         self.session.flush.assert_awaited_once()
 
     async def test_stale_review_cannot_issue_updated_draft(self):
