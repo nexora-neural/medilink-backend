@@ -272,16 +272,21 @@ async def operate(db, actor, request, share_id, action, payload=None):
                     remaining_quantity=max(Decimal(0), (item.quantity or Decimal(0)) - dispensed),
                 )
             )
-        patient, issuer = (
+        patient, issuer, patient_profile = (
             await db.get(User, rx.patient_user_id),
             await db.get(User, rx.prescriber_user_id),
+            await db.get(PatientProfile, rx.patient_user_id),
         )
         profile = await db.get(ProfessionalProfile, issuer.id)
         result = dict(
             prescription_id=rx.id,
             source="doctor",
             status="active",
-            patient=dict(patient_user_id=patient.id, display_name=patient.display_name),
+            patient=dict(
+                patient_user_id=patient.id,
+                display_name=patient.display_name,
+                date_of_birth=patient_profile.date_of_birth if patient_profile else None,
+            ),
             issuer=dict(
                 user_id=issuer.id,
                 display_name=issuer.display_name,
