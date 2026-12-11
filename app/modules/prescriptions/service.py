@@ -595,7 +595,13 @@ async def replace_prescription_draft(
         is_doctor_owner = source == "doctor" and prescription.prescriber_user_id == user.id
 
         if not (is_patient_owner or is_doctor_owner):
-            raise forbidden(request)
+            request.state.audit_access_denied = True
+            raise confirmation_error(
+                request,
+                404,
+                "RESOURCE_NOT_FOUND",
+                "Prescription was not found.",
+            )
 
         authorized_source = await require_prescription_access(
             session,
