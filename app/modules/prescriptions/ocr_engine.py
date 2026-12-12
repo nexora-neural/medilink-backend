@@ -62,7 +62,8 @@ _ITEM_LINE = re.compile(
     re.IGNORECASE,
 )
 _MEDICINE_NAME_ONLY = re.compile(
-    r"^\s*(?:medicine\s*:\s*)?(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{0,100}?)\s*$"
+    r"^\s*(?:medicine\s*:\s*)?(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{0,100}?)\s*$",
+    re.IGNORECASE,
 )
 _NON_MEDICINE_NAME = re.compile(
     r"(?i)^(?:take|use|apply|inject|inhale|instill|insert|dose|dosage|frequency|"

@@ -45,13 +45,18 @@ def _printed_page(
     return image
 
 
-def _printed_labeled_page():
+def _printed_labeled_page(*, split_strength: bool = False):
     image = Image.new("RGB", (1700, 1200), "white")
     draw = ImageDraw.Draw(image)
+    medicine_lines = (
+        ("Medicine: Cetirizine", "10 mg")
+        if split_strength
+        else ("Medicine: Cetirizine 10 mg",)
+    )
     for number, line in enumerate(
         (
             "MEDILINK SYNTHETIC PRESCRIPTION",
-            "Medicine: Cetirizine 10 mg",
+            *medicine_lines,
             "Dose: 1 tablet",
             "Frequency: once daily",
             "Duration: 5 days",
@@ -65,6 +70,23 @@ class PrescriptionOcrParserTests(unittest.TestCase):
     def test_labeled_multiline_medicine_details_are_extracted(self):
         result = extract_fields(
             "Medicine: Cetirizine 10 mg\n"
+            "Dose: 1 tablet\n"
+            "Frequency: once daily\n"
+            "Duration: 5 days"
+        )
+
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
+
+    def test_capitalized_medicine_label_with_split_strength(self):
+        result = extract_fields(
+            "Medicine: Cetirizine\n"
+            "10 mg\n"
             "Dose: 1 tablet\n"
             "Frequency: once daily\n"
             "Duration: 5 days"
@@ -190,10 +212,15 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
         *,
         directions: str = "Take 1 capsule three times a day for 5 days",
         labeled: bool = False,
+        split_strength: bool = False,
     ) -> tuple[str, int]:
         key = uuid4().hex
         target = Path(settings.private_upload_dir) / key
-        image = _printed_labeled_page() if labeled else _printed_page(directions)
+        image = (
+            _printed_labeled_page(split_strength=split_strength)
+            if labeled
+            else _printed_page(directions)
+        )
         if extension == "pdf":
             image.save(target, format="PDF", resolution=300.0)
         else:
@@ -225,6 +252,24 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
     def test_real_ocr_extracts_labeled_multiline_prescription_details(self):
         key, size = self.save_as_private_document(
             "png", "image/png", labeled=True
+        )
+
+        fields = extract_document_fields(
+            storage_key=key,
+            byte_size=size,
+            media_type="image/png",
+        )
+
+        item = fields["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
+
+    def test_real_ocr_extracts_capitalized_label_with_split_strength(self):
+        key, size = self.save_as_private_document(
+            "png", "image/png", labeled=True, split_strength=True
         )
 
         fields = extract_document_fields(
