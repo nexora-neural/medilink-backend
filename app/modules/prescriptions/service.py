@@ -594,7 +594,29 @@ async def replace_prescription_draft(
         is_patient_owner = source == "patient" and prescription.patient_user_id == user.id
         is_doctor_owner = source == "doctor" and prescription.prescriber_user_id == user.id
 
-        if not (is_patient_owner or is_doctor_owner):
+        # Establish read visibility first: inaccessible prescriptions are
+        # concealed, while visible non-owners receive a permission denial.
+        try:
+            visible_source = await require_prescription_access(
+                session,
+                user=user,
+                request=request,
+                patient_id=prescription.patient_user_id,
+                consultation_id=prescription.consultation_id,
+                clinical_write=False,
+            )
+        except AuthenticationError as exc:
+            if exc.status_code != 403:
+                raise
+            request.state.audit_access_denied = True
+            raise confirmation_error(
+                request,
+                404,
+                "RESOURCE_NOT_FOUND",
+                "Prescription was not found.",
+            ) from None
+
+        if not (is_patient_owner or is_doctor_owner) or visible_source != source:
             raise forbidden(request)
 
         authorized_source = await require_prescription_access(
