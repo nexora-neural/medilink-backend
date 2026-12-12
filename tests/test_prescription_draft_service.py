@@ -175,6 +175,50 @@ class PrescriptionDraftServiceTests(IsolatedAsyncioTestCase):
                 AsyncMock(return_value=self.prescription),
             ),
             patch.object(
+                service,
+                "require_prescription_access",
+                AsyncMock(return_value="patient"),
+            ),
+            patch.object(
+                service.repository,
+                "delete_prescription_items",
+                AsyncMock(),
+            ) as delete_items,
+        ):
+            with self.assertRaises(AuthenticationError) as caught:
+                await service.replace_prescription_draft(
+                    session=self.session,
+                    user=self.user,
+                    request=self.request,
+                    prescription_id=self.prescription.id,
+                    expected_version=1,
+                    payload=self.payload,
+                )
+
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(caught.exception.detail["code"], "ACCESS_DENIED")
+        delete_items.assert_not_awaited()
+        self.session.commit.assert_not_awaited()
+        self.session.rollback.assert_awaited_once()
+
+    async def test_invisible_draft_edit_is_concealed_as_not_found(self):
+        access_denied = AuthenticationError(
+            status_code=403,
+            detail={"code": "ACCESS_DENIED"},
+        )
+
+        with (
+            patch.object(
+                service.repository,
+                "lock_prescription",
+                AsyncMock(return_value=self.prescription),
+            ),
+            patch.object(
+                service,
+                "require_prescription_access",
+                AsyncMock(side_effect=access_denied),
+            ),
+            patch.object(
                 service.repository,
                 "delete_prescription_items",
                 AsyncMock(),
@@ -192,6 +236,7 @@ class PrescriptionDraftServiceTests(IsolatedAsyncioTestCase):
 
         self.assertEqual(caught.exception.status_code, 404)
         self.assertEqual(caught.exception.detail["code"], "RESOURCE_NOT_FOUND")
+        self.assertTrue(self.request.state.audit_access_denied)
         delete_items.assert_not_awaited()
         self.session.commit.assert_not_awaited()
         self.session.rollback.assert_awaited_once()

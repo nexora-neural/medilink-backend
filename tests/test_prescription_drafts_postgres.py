@@ -226,7 +226,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 403, response.text)
         self.assertEqual(response.json()["detail"]["code"], "ACCESS_DENIED")
 
-    async def denied_draft_edit(self, client, draft):
+    async def denied_draft_edit(self, client, draft, *, status_code=403):
         body = self.payload().model_dump(mode="json")
         body["consultation_id"] = str(draft.consultation_id)
         body["items"][0]["instructions"] = "Synthetic replacement instructions."
@@ -235,7 +235,9 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
             json=body,
             headers={"If-Match": str(draft.version)},
         )
-        self.assert_access_denied(response)
+        self.assertEqual(response.status_code, status_code, response.text)
+        expected_code = "RESOURCE_NOT_FOUND" if status_code == 404 else "ACCESS_DENIED"
+        self.assertEqual(response.json()["detail"]["code"], expected_code)
 
     async def test_non_owner_doctor_without_grant_cannot_view_or_edit_draft(self):
         draft = (await self.create_doctor_draft_for_authorization()).prescription
@@ -244,7 +246,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         async with self.prescription_client(actor) as client:
             response = await client.get(f"/api/v1/prescriptions/{draft.id}")
             self.assert_access_denied(response)
-            await self.denied_draft_edit(client, draft)
+            await self.denied_draft_edit(client, draft, status_code=404)
 
     async def test_unrelated_signed_in_patient_cannot_view_or_edit_doctor_draft(self):
         draft = (await self.create_doctor_draft_for_authorization()).prescription
@@ -253,7 +255,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         async with self.prescription_client(actor) as client:
             response = await client.get(f"/api/v1/prescriptions/{draft.id}")
             self.assert_access_denied(response)
-            await self.denied_draft_edit(client, draft)
+            await self.denied_draft_edit(client, draft, status_code=404)
 
     async def test_denied_non_owner_edit_preserves_stored_version_and_items(self):
         draft = (await self.create_doctor_draft_for_authorization()).prescription
