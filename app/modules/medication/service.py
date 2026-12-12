@@ -134,24 +134,25 @@ async def read_access(session, actor, patient_id):
         )
     ).all()
     for grant in grants:
-        if grant.organization_id is not None:
-            membership = await session.scalar(
-                select(OrganizationMembership.id)
-                .join(
-                    Organization,
-                    Organization.id == OrganizationMembership.organization_id,
-                )
-                .where(
-                    OrganizationMembership.user_id == actor.id,
-                    OrganizationMembership.organization_id == grant.organization_id,
-                    OrganizationMembership.role == "doctor",
-                    OrganizationMembership.status == "approved",
-                    Organization.status == "active",
-                )
-                .with_for_update(read=True, of=(Organization, OrganizationMembership))
+        if grant.organization_id is None:
+            continue
+        membership = await session.scalar(
+            select(OrganizationMembership.id)
+            .join(
+                Organization,
+                Organization.id == OrganizationMembership.organization_id,
             )
-            if membership is None:
-                continue
+            .where(
+                OrganizationMembership.user_id == actor.id,
+                OrganizationMembership.organization_id == grant.organization_id,
+                OrganizationMembership.role == "doctor",
+                OrganizationMembership.status == "approved",
+                Organization.status == "active",
+            )
+            .with_for_update(read=True, of=(Organization, OrganizationMembership))
+        )
+        if membership is None:
+            continue
         now = await session.scalar(select(func.clock_timestamp()))
         if grant.starts_at <= now < grant.expires_at:
             patient_status = await session.scalar(

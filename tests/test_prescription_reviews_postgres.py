@@ -25,6 +25,7 @@ from app.modules.prescriptions.core_models import (
 )
 from app.modules.prescriptions.review_models import PrescriptionReview
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 URL = os.getenv("ML153_TEST_DATABASE_URL")
 
@@ -49,10 +50,11 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         self.other_doctor = await self.create_user("doctor")
         self.doctor = await self.create_user("doctor")
         now = datetime.now(UTC)
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         self.grant = AccessGrant(
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             allow_consultation=True,
             status="active",
             starts_at=now - timedelta(hours=1),
@@ -64,7 +66,7 @@ class PrescriptionReviewPostgresTests(IsolatedAsyncioTestCase):
         self.consultation = Consultation(
             patient_user_id=self.patient.id,
             doctor_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             grant_id=self.grant.id,
             started_at=now - timedelta(minutes=10),
         )

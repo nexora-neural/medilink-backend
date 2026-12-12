@@ -85,8 +85,8 @@ async def access(db, actor: User, patient_id: UUID, body: ClinicalInput | None =
     )
     for grant in candidates:
         if (
-            grant.organization_id is not None
-            and await repository.approved_membership(
+            grant.organization_id is None
+            or await repository.approved_membership(
                 db,
                 actor.id,
                 grant.organization_id,

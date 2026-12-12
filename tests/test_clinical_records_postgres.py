@@ -22,6 +22,7 @@ from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("ML68_TEST_DATABASE_URL")
 
@@ -108,6 +109,8 @@ class ClinicalPostgresTests(IsolatedAsyncioTestCase):
 
     async def context(self, *, org=None, category="history_allergies", doctor=None):
         doctor = doctor or self.doctor
+        if org is None:
+            org = await approved_doctor_organization(self.db, doctor.id)
         now = datetime.now(UTC)
         grant = AccessGrant(
             patient_user_id=self.patient.id,

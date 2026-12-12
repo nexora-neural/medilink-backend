@@ -170,14 +170,15 @@ async def require_prescription_access(
     )
 
     for grant in grants:
-        if grant.organization_id is not None:
-            membership = await approved_membership(
-                session,
-                user.id,
-                grant.organization_id,
-            )
-            if membership is None:
-                continue
+        if grant.organization_id is None:
+            continue
+        membership = await approved_membership(
+            session,
+            user.id,
+            grant.organization_id,
+        )
+        if membership is None:
+            continue
 
         patient_status = await session.scalar(
             select(User.status)

@@ -33,6 +33,7 @@ from app.modules.notifications.models import Notification
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
 from tests import test_ml155_schedules_postgres as ml155
+from tests.fixtures import approved_doctor_organization
 
 URL = os.getenv("ML170_TEST_DATABASE_URL")
 CONCURRENCY_URL = os.getenv("ML170_CONCURRENCY_DATABASE_URL")
@@ -199,10 +200,11 @@ class DoseOccurrencePostgresTests(IsolatedAsyncioTestCase):
             self.assertNotIn("Synthetic private reason", str(event.metadata_))
 
     async def grant(self, *, category="medication_logs", expires_at=None):
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         grant = AccessGrant(
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             status="active",
             allow_consultation=False,
             starts_at=self.now - timedelta(hours=1),

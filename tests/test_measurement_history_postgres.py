@@ -22,6 +22,7 @@ from app.modules.identity.auth import get_verified_identity
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.measurements.models import Measurement
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("ML102_TEST_DATABASE_URL")
 
@@ -87,7 +88,9 @@ class MeasurementHistoryPostgresTests(IsolatedAsyncioTestCase):
         return SimpleNamespace(id=user.id, firebase_uid=user.firebase_uid)
 
     async def grant_doctor(self):
+        organization_id = await approved_doctor_organization(self.session, self.doctor.id)
         grant = AccessGrant(
+            organization_id=organization_id,
             patient_user_id=self.patient.id, professional_user_id=self.doctor.id,
             starts_at=datetime.now(UTC) - timedelta(hours=1),
             expires_at=datetime.now(UTC) + timedelta(hours=1),

@@ -2463,7 +2463,7 @@
           "Consent"
         ],
         "summary": "Grant selected access to doctor",
-        "description": "Allowed actor: Patient: own record. Server resolves doctor reference. Category selection includes newly created records. 24h/7d/30d only; confirmation required in UI.",
+        "description": "Allowed actor: Patient: own record. Server resolves doctor reference and requires an organization with approved doctor membership and active status (403 if missing or unauthorized). Category selection includes newly created records. 24h/7d/30d only; confirmation required in UI.",
         "security": [
           {
             "FirebaseBearer": []

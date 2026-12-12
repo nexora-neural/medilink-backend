@@ -29,6 +29,7 @@ from app.modules.medication.models import (
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 URL = os.getenv("ML155_TEST_DATABASE_URL")
 
@@ -148,10 +149,11 @@ class SchedulePostgresTests(IsolatedAsyncioTestCase):
         )
 
     async def grant(self, *, category="medication_logs"):
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         grant = AccessGrant(
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             status="active",
             allow_consultation=False,
             starts_at=self.now - timedelta(hours=1),

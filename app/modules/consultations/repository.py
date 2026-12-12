@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, bindparam, func, or_, select
+from sqlalchemy import BigInteger, bindparam, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.consent.models import AccessGrant, GrantCategory
@@ -104,10 +104,7 @@ async def list_patient_consultations(
                 AccessGrant.starts_at <= now,
                 AccessGrant.expires_at > now,
                 has_categories,
-                or_(
-                    AccessGrant.organization_id.is_(None),
-                    approved_membership,
-                ),
+                approved_membership,
             )
             .correlate(Consultation)
             .exists()
@@ -197,10 +194,7 @@ async def list_doctor_queue(
             AccessGrant.expires_at > now,
             User.status == "active",
             has_categories,
-            or_(
-                AccessGrant.organization_id.is_(None),
-                approved_membership,
-            ),
+            approved_membership,
         )
     )
 

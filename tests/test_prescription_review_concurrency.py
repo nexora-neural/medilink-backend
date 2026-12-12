@@ -21,6 +21,7 @@ from app.modules.prescriptions.core_models import Prescription, PrescriptionRevi
 from app.modules.prescriptions.review_models import PrescriptionReview
 from app.modules.prescriptions.schemas import PrescriptionReviewInput
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 URL = os.getenv("ML153_CONCURRENCY_TEST_DATABASE_URL")
 
@@ -38,10 +39,11 @@ class PrescriptionReviewConcurrencyTests(IsolatedAsyncioTestCase):
             self.patient = await self.create_user(session, "patient")
             self.doctor = await self.create_user(session, "doctor")
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(session, self.doctor.id)
             grant = AccessGrant(
                 patient_user_id=self.patient.id,
                 professional_user_id=self.doctor.id,
-                organization_id=None,
+                organization_id=organization_id,
                 allow_consultation=True,
                 status="active",
                 starts_at=now - timedelta(minutes=10),
@@ -53,7 +55,7 @@ class PrescriptionReviewConcurrencyTests(IsolatedAsyncioTestCase):
             consultation = Consultation(
                 patient_user_id=self.patient.id,
                 doctor_user_id=self.doctor.id,
-                organization_id=None,
+                organization_id=organization_id,
                 grant_id=grant.id,
                 started_at=now - timedelta(minutes=5),
             )

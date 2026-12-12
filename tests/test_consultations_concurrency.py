@@ -21,6 +21,7 @@ from app.modules.identity.auth import get_current_user
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("ML64_TEST_DATABASE_URL")
 
@@ -77,13 +78,14 @@ class ConsultationConcurrencyTests(IsolatedAsyncioTestCase):
             await session.flush()
 
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(session, self.doctor.id)
             self.grant_id = uuid4()
             session.add(
                 AccessGrant(
                     id=self.grant_id,
                     patient_user_id=patient.id,
                     professional_user_id=self.doctor.id,
-                    organization_id=None,
+                    organization_id=organization_id,
                     allow_consultation=True,
                     status="active",
                     starts_at=now - timedelta(minutes=5),

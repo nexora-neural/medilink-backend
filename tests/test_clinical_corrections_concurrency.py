@@ -25,6 +25,7 @@ from app.modules.consent.models import AccessGrant, GrantCategory
 from app.modules.consultations.models import Consultation
 from app.modules.identity.models import Role, User, UserRole
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 DATABASE_URL = os.getenv("ML72_CONCURRENCY_DATABASE_URL")
 
@@ -69,7 +70,9 @@ class ClinicalCorrectionConcurrencyTests(IsolatedAsyncioTestCase):
             )
             await db.flush()
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(db, doctor.id)
             grant = AccessGrant(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 professional_user_id=doctor.id,
                 allow_consultation=True,
@@ -81,6 +84,7 @@ class ClinicalCorrectionConcurrencyTests(IsolatedAsyncioTestCase):
             await db.flush()
             db.add(GrantCategory(grant_id=grant.id, category="history_allergies"))
             consultation = Consultation(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 doctor_user_id=doctor.id,
                 grant_id=grant.id,
@@ -222,7 +226,9 @@ class ClinicalCorrectionConcurrencyTests(IsolatedAsyncioTestCase):
             )
             await db.flush()
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(db, doctor.id)
             grant = AccessGrant(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 professional_user_id=doctor.id,
                 allow_consultation=True,
@@ -234,6 +240,7 @@ class ClinicalCorrectionConcurrencyTests(IsolatedAsyncioTestCase):
             await db.flush()
             db.add(GrantCategory(grant_id=grant.id, category="history_allergies"))
             consultation = Consultation(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 doctor_user_id=doctor.id,
                 grant_id=grant.id,

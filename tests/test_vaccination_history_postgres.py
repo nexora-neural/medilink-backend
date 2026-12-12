@@ -19,6 +19,7 @@ from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
 from app.modules.vaccinations.models import Vaccination
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("ML126_TEST_DATABASE_URL")
 
@@ -143,7 +144,9 @@ class VaccinationHistoryPostgresTests(IsolatedAsyncioTestCase):
     async def create_consultation(self):
         now = datetime.now(UTC)
 
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         grant = AccessGrant(
+            organization_id=organization_id,
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
             allow_consultation=True,
@@ -162,6 +165,7 @@ class VaccinationHistoryPostgresTests(IsolatedAsyncioTestCase):
         )
 
         consultation = Consultation(
+            organization_id=organization_id,
             patient_user_id=self.patient.id,
             doctor_user_id=self.doctor.id,
             grant_id=grant.id,

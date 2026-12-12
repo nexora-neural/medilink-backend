@@ -102,7 +102,7 @@ class ConsultationStartTests(IsolatedAsyncioTestCase):
             id=uuid4(),
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=uuid4(),
             status="active",
             allow_consultation=True,
             starts_at=self.now - timedelta(hours=1),
@@ -136,7 +136,7 @@ class ConsultationStartTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.patient_user_id, self.patient.id)
         self.assertEqual(result.doctor_user_id, self.doctor.id)
         self.assertEqual(result.grant_id, self.grant.id)
-        self.assertIsNone(result.organization_id)
+        self.assertEqual(result.organization_id, self.grant.organization_id)
         self.assertEqual(result.started_at, self.now)
         self.assertIsNone(result.ended_at)
         self.assertIsNone(result.summary)
@@ -283,7 +283,7 @@ class ConsultationEndTests(IsolatedAsyncioTestCase):
             id=uuid4(),
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=uuid4(),
             status="active",
             allow_consultation=True,
             starts_at=self.now - timedelta(hours=1),
@@ -295,7 +295,7 @@ class ConsultationEndTests(IsolatedAsyncioTestCase):
             id=uuid4(),
             patient_user_id=self.patient.id,
             doctor_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=self.grant.organization_id,
             grant_id=self.grant.id,
             started_at=self.now - timedelta(minutes=10),
             ended_at=None,

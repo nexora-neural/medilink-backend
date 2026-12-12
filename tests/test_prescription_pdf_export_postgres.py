@@ -31,6 +31,7 @@ from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.prescriptions.pdf_export import LEFT, PAGE_WIDTH, RIGHT, _font_width_points
 from app.modules.prescriptions.review_models import PrescriptionReview
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 URL = os.getenv("ML171_TEST_DATABASE_URL")
 EXPECTED_DATABASE = "medilink_ml171_test"
@@ -75,7 +76,9 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
             self.unverified_doctor = await self.create_user(session, "doctor", verified=False)
             self.no_grant_doctor = await self.create_user(session, "doctor", verified=True)
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(session, self.doctor.id)
             self.grant = AccessGrant(
+                organization_id=organization_id,
                 patient_user_id=self.patient.id,
                 professional_user_id=self.doctor.id,
                 status="active",
@@ -87,6 +90,7 @@ class PrescriptionPdfExportPostgresTests(IsolatedAsyncioTestCase):
             await session.flush()
             session.add(GrantCategory(grant_id=self.grant.id, category="prescriptions"))
             self.consultation = Consultation(
+                organization_id=organization_id,
                 patient_user_id=self.patient.id,
                 doctor_user_id=self.doctor.id,
                 grant_id=self.grant.id,
