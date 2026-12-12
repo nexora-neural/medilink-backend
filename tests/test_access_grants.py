@@ -64,19 +64,38 @@ class GrantServiceTests(IsolatedAsyncioTestCase):
         profile = SimpleNamespace(verification_status="approved")
         with (
             patch.object(service, "require_patient"),
-            patch.object(service, "require_role"),
+            patch.object(service, "require_verified_membership"),
             patch.object(service, "find_active_doctor_by_reference",
                          return_value=(self.doctor, profile)),
             patch.object(service.repository, "insert_grant", side_effect=insert),
             patch.object(service, "append_event") as audit,
         ):
             detail = await service.create_grant(
-                self.db, self.patient, grant_input(duration_hours=720), "test-request"
+                self.db, self.patient,
+                grant_input(duration_hours=720, organization_id=uuid4()), "test-request"
             )
         self.assertEqual(detail.grant.expires_at - detail.grant.starts_at, timedelta(days=30))
         self.assertEqual(detail.categories, ["reports"])
         self.assertEqual(audit.await_args.kwargs["target_id"], detail.grant.id)
         self.db.commit.assert_awaited_once()
+
+    async def test_create_without_organization_denies_before_persistence(self):
+        profile = SimpleNamespace(verification_status="approved")
+        with (
+            patch.object(service, "require_patient"),
+            patch.object(service, "find_active_doctor_by_reference",
+                         return_value=(self.doctor, profile)),
+            patch.object(service.repository, "insert_grant") as insert,
+            patch.object(service, "append_event") as audit,
+            self.assertRaises(HTTPException) as raised,
+        ):
+            await service.create_grant(
+                self.db, self.patient, grant_input(), "test-request"
+            )
+        self.assertEqual(raised.exception.status_code, 403)
+        insert.assert_not_awaited()
+        audit.assert_not_awaited()
+        self.db.commit.assert_not_awaited()
 
     async def test_revocation_preserves_categories_and_keeps_reason_out_of_audit(self):
         grant = self.new_grant(expires_at=self.now + timedelta(hours=1))

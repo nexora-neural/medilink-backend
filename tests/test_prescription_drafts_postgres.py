@@ -34,6 +34,7 @@ from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.prescriptions.router import router
 from app.modules.prescriptions.schemas import PrescriptionInput
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("PRESCRIPTION_STORAGE_TEST_DATABASE_URL")
 
@@ -110,10 +111,11 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         await self.db.flush()
 
         now = datetime.now(UTC)
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         self.grant = AccessGrant(
             patient_user_id=self.patient_id,
             professional_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             allow_consultation=True,
             status="active",
             starts_at=now - timedelta(hours=1),
@@ -131,7 +133,7 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
         self.consultation = Consultation(
             patient_user_id=self.patient_id,
             doctor_user_id=self.doctor.id,
-            organization_id=None,
+            organization_id=organization_id,
             grant_id=self.grant.id,
             started_at=now - timedelta(minutes=10),
         )
@@ -258,7 +260,9 @@ class PrescriptionDraftPostgresTests(IsolatedAsyncioTestCase):
     async def test_denied_non_owner_edit_preserves_stored_version_and_items(self):
         draft = (await self.create_doctor_draft_for_authorization()).prescription
         actor = await self.create_authorization_actor("doctor")
+        organization_id = await approved_doctor_organization(self.db, actor.id)
         grant = AccessGrant(
+            organization_id=organization_id,
             patient_user_id=self.patient_id,
             professional_user_id=actor.id,
             allow_consultation=True,

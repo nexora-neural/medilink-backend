@@ -59,6 +59,8 @@ def test_restored_private_file_permissions_and_operations_evidence():
     doctor_reference = f"ml192-{uuid4()}"
     contents = b"synthetic ML-192 restored private report"
 
+    organization_id = uuid4()
+
     async def prepare_databases():
         source_conn = await asyncpg.connect(database=source, **connection_args)
         target_conn = await asyncpg.connect(database=target, **connection_args)
@@ -133,6 +135,18 @@ def test_restored_private_file_permissions_and_operations_evidence():
                 admin_role_id,
             )
             await source_conn.execute(
+                "INSERT INTO organizations (id, name, type, status) "
+                "VALUES ($1, 'ML-192 synthetic clinic', 'clinic', 'active')",
+                organization_id,
+            )
+            await source_conn.execute(
+                "INSERT INTO organization_memberships "
+                "(organization_id, user_id, role, status) "
+                "VALUES ($1, $2, 'doctor', 'approved')",
+                organization_id,
+                doctor_id,
+            )
+            await source_conn.execute(
                 "INSERT INTO documents (id, owner_user_id, patient_user_id, uploaded_by, "
                 "source, document_type, original_filename, storage_key, media_type, "
                 "byte_size, sha256) "
@@ -185,7 +199,7 @@ def test_restored_private_file_permissions_and_operations_evidence():
                     "/api/v1/access-grants",
                     json={
                         "doctor_reference": doctor_reference,
-                        "organization_id": None,
+                        "organization_id": str(organization_id),
                         "categories": ["reports"],
                         "duration_hours": 24,
                         "allow_consultation": False,

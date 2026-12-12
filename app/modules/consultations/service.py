@@ -102,13 +102,14 @@ async def start_consultation(
             detail="Access grant was not found.",
         )
 
-    if grant.organization_id is not None:
-        await require_verified_membership(
-            db,
-            actor,
-            "doctor",
-            grant.organization_id,
-        )
+    if grant.organization_id is None:
+        deny()
+    await require_verified_membership(
+        db,
+        actor,
+        "doctor",
+        grant.organization_id,
+    )
 
     patient = await db.get(User, grant.patient_user_id)
 
@@ -206,13 +207,14 @@ async def end_consultation(
     if grant is None:
         deny()
 
-    if grant.organization_id is not None:
-        await require_verified_membership(
-            db,
-            actor,
-            "doctor",
-            grant.organization_id,
-        )
+    if grant.organization_id is None:
+        deny()
+    await require_verified_membership(
+        db,
+        actor,
+        "doctor",
+        grant.organization_id,
+    )
 
     patient = await db.get(User, grant.patient_user_id)
 

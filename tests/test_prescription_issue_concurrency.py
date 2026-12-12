@@ -25,6 +25,7 @@ from app.modules.medication.schemas import ScheduleInput
 from app.modules.prescriptions import repository, service
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("PRESCRIPTION_STORAGE_TEST_DATABASE_URL")
 
@@ -86,7 +87,9 @@ class PrescriptionIssueConcurrencyTests(IsolatedAsyncioTestCase):
             await session.flush()
 
             now = datetime.now(UTC)
+            organization_id = await approved_doctor_organization(session, doctor.id)
             grant = AccessGrant(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 professional_user_id=doctor.id,
                 status="active",
@@ -104,6 +107,7 @@ class PrescriptionIssueConcurrencyTests(IsolatedAsyncioTestCase):
                 )
             )
             consultation = Consultation(
+                organization_id=organization_id,
                 patient_user_id=patient.id,
                 doctor_user_id=doctor.id,
                 grant_id=grant.id,

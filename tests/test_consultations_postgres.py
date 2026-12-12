@@ -22,6 +22,7 @@ from app.modules.identity.models import Role, User, UserRole
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.profiles.models import PatientProfile, ProfessionalProfile
+from tests.fixtures import approved_doctor_organization
 
 TEST_DATABASE_URL = os.getenv("ML64_TEST_DATABASE_URL")
 
@@ -125,10 +126,11 @@ class ConsultationPostgresTests(IsolatedAsyncioTestCase):
         state="active",
     ):
         now = datetime.now(UTC)
+        organization_id = await approved_doctor_organization(self.db, (doctor or self.doctor).id)
         grant = AccessGrant(
             patient_user_id=(patient.id if patient is not None else self.patient.id),
             professional_user_id=(doctor.id if doctor is not None else self.doctor.id),
-            organization_id=None,
+            organization_id=organization_id,
             allow_consultation=allow,
             status="revoked" if state == "revoked" else "active",
             starts_at=now - timedelta(hours=2),
@@ -218,7 +220,7 @@ class ConsultationPostgresTests(IsolatedAsyncioTestCase):
             self.db,
             self.doctor,
             self.patient.id,
-            None,
+            grant.organization_id,
             "prescriptions",
             clinical_write=True,
         )
@@ -235,7 +237,7 @@ class ConsultationPostgresTests(IsolatedAsyncioTestCase):
                 self.db,
                 self.doctor,
                 self.patient.id,
-                None,
+                grant.organization_id,
                 "prescriptions",
                 clinical_write=True,
             )
@@ -400,7 +402,7 @@ class ConsultationPostgresTests(IsolatedAsyncioTestCase):
                 self.db,
                 self.doctor,
                 self.patient.id,
-                None,
+                grant.organization_id,
                 "prescriptions",
                 clinical_write=True,
             )

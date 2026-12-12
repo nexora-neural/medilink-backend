@@ -138,6 +138,8 @@ Only run the confirmed command when the preview says fully_resettable is true an
 python -m app.database.seed --profile demo --reset --confirm-reset
 ~~~
 
+Fresh seed journeys include an active clinic and an approved doctor membership for every clinical grant. For seed data created before ML-296, legacy organization-less grants are denied. Use a fresh dedicated local database and seed again for the updated synthetic journeys. Existing clinical grants must be recreated through patient consent.
+
 To get a completely clean profile, create a new dedicated local database and a new private directory, apply migrations, and seed that profile there. A confirmed reset can execute only when no append-only rows prevent it; it does not promise that every profile can be fully deleted.
 
 ## Optional Firebase test-project setup

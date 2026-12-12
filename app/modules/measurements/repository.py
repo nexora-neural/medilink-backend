@@ -17,12 +17,12 @@ GRANT_ACCESS = """
     AND g.status = 'active' AND g.revoked_at IS NULL
     AND g.starts_at <= statement_timestamp() AND g.expires_at > statement_timestamp()
     AND gc.category = 'measurements_vaccinations'
-    AND (g.organization_id IS NULL OR EXISTS (
+    AND EXISTS (
         SELECT 1 FROM organizations o JOIN organization_memberships om
           ON om.organization_id = o.id
         WHERE o.id = g.organization_id AND o.status = 'active'
           AND om.user_id = :actor AND om.role = 'doctor' AND om.status = 'approved'
-    ))
+    )
 """
 
 

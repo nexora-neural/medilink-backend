@@ -15,8 +15,9 @@ current role, professional approval, active organization, approved membership,
 grant category, time window and revocation, and active consultation when needed.
 No admin role grants implicit clinical access. The agreed policy requires an
 active organization and approved membership for doctor clinical access. A grant
-without an organization is denied. The future grant-creation endpoint must reject
-doctor grants without an organization; the database column is still nullable.
+without an organization is denied, including existing grants. Grant creation
+rejects a missing or null organization with 403. The database column remains
+nullable so patients can still view and revoke historical grants.
 
 For a patient correction, load and lock the target record in the transaction;
 pass its persisted patient, author, source and status to

@@ -230,6 +230,27 @@ async def _seed(
             },
         )
 
+    doctor_organization_id = demo_id("doctor-clinic")
+    await add(
+        "organizations",
+        {
+            "id": doctor_organization_id,
+            "name": "Synthetic demo clinic",
+            "type": "clinic",
+            "status": "active",
+        },
+    )
+    await add(
+        "organization_memberships",
+        {
+            "id": demo_id("doctor-clinic-membership"),
+            "organization_id": doctor_organization_id,
+            "user_id": doctor,
+            "role": "doctor",
+            "status": "approved",
+            "verified_at": now,
+        },
+    )
     grant = demo_id("grant")
     await add(
         "access_grants",
@@ -237,6 +258,7 @@ async def _seed(
             "id": grant,
             "patient_user_id": patient,
             "professional_user_id": doctor,
+            "organization_id": doctor_organization_id,
             "allow_consultation": True,
             "starts_at": now - timedelta(days=3),
             "expires_at": now + timedelta(days=365),
@@ -259,6 +281,7 @@ async def _seed(
             "id": consultation,
             "patient_user_id": patient,
             "doctor_user_id": doctor,
+            "organization_id": doctor_organization_id,
             "grant_id": grant,
             "started_at": now - timedelta(days=2),
             "ended_at": now - timedelta(days=2, minutes=-30),

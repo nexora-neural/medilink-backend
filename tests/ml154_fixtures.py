@@ -18,6 +18,7 @@ from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.prescriptions import repository
 from app.modules.prescriptions.core_models import PrescriptionItem
 from app.modules.prescriptions.schemas import PrescriptionInput
+from tests.fixtures import approved_doctor_organization
 from tests.test_ml155_schedules_postgres import SchedulePostgresTests as _UserFactory
 
 URL = os.getenv("ML154_TEST_DATABASE_URL")
@@ -40,7 +41,9 @@ class LifecycleFixture(IsolatedAsyncioTestCase):
         self.doctor = await _UserFactory.user(self, "doctor")
         self.admin = await _UserFactory.user(self, "super_admin")
         self.now = datetime.now(UTC)
+        organization_id = await approved_doctor_organization(self.db, self.doctor.id)
         self.grant = AccessGrant(
+            organization_id=organization_id,
             patient_user_id=self.patient.id,
             professional_user_id=self.doctor.id,
             allow_consultation=True,
@@ -52,6 +55,7 @@ class LifecycleFixture(IsolatedAsyncioTestCase):
         await self.db.flush()
         self.db.add(GrantCategory(grant_id=self.grant.id, category="prescriptions"))
         self.consult = Consultation(
+            organization_id=organization_id,
             patient_user_id=self.patient.id,
             doctor_user_id=self.doctor.id,
             grant_id=self.grant.id,

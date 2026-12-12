@@ -132,7 +132,7 @@ Path identifiers are UUIDs. `Idempotency-Key` marked **required** is a request h
 | `GET /api/v1/me/patient-queue` | List patients currently ready for doctor | Verified Doctor | No body → QueueEntryPage (200) |
 
 - `GET /api/v1/me/doctor-qr`: Opaque identity reference only; no grant or patient data.
-- `POST /api/v1/access-grants`: Server resolves doctor reference. Category selection includes newly created records. 24h/7d/30d only; confirmation required in UI.
+- `POST /api/v1/access-grants`: Server resolves doctor reference and requires an organization with approved doctor membership and active status (403 if missing or unauthorized). Category selection includes newly created records. 24h/7d/30d only; confirmation required in UI.
 - `GET /api/v1/me/access-grants`:  Filters: `status`.
 - `POST /api/v1/access-grants/{grant_id}/revoke`: Immediately blocks subsequent reads/writes; ends consultation permission.
 - `GET /api/v1/me/patient-queue`: Only grants to this doctor; no patient directory.
@@ -435,7 +435,7 @@ POST /api/v1/access-grants
 Authorization: Bearer <firebase_id_token>
 Content-Type: application/json
 
-{"doctor_reference":"opaque-demo-reference","categories":["history_allergies","prescriptions"],"duration_hours":24,"allow_consultation":true}
+{"doctor_reference":"opaque-demo-reference","organization_id":"22222222-2222-4222-8222-222222222222","categories":["history_allergies","prescriptions"],"duration_hours":24,"allow_consultation":true}
 ```
 
 Patient reports one dose (synthetic example):

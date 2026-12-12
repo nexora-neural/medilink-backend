@@ -59,6 +59,34 @@ class SeedLabReportPostgresTests(IsolatedAsyncioTestCase):
         patient_id = await self.connection.scalar(
             select(tables["users"].c.id).where(tables["users"].c.firebase_uid == patient_uid)
         )
+        grants = tables["access_grants"]
+        consultations = tables["consultations"]
+        memberships = tables["organization_memberships"]
+        organizations = tables["organizations"]
+        granted_organizations = set(await self.connection.scalars(
+            select(grants.c.organization_id).where(grants.c.patient_user_id == patient_id)
+        ))
+        self.assertNotIn(None, granted_organizations)
+        self.assertEqual(len(granted_organizations), 1)
+        approved_organizations = set(await self.connection.scalars(
+            select(organizations.c.id)
+            .join(memberships, memberships.c.organization_id == organizations.c.id)
+            .join(grants, grants.c.professional_user_id == memberships.c.user_id)
+            .where(
+                grants.c.patient_user_id == patient_id,
+                grants.c.organization_id == organizations.c.id,
+                memberships.c.role == "doctor",
+                memberships.c.status == "approved",
+                organizations.c.status == "active",
+            )
+        ))
+        self.assertEqual(granted_organizations, approved_organizations)
+        consultation_organizations = set(await self.connection.scalars(
+            select(consultations.c.organization_id).where(
+                consultations.c.patient_user_id == patient_id
+            )
+        ))
+        self.assertEqual(consultation_organizations, granted_organizations)
         report_rows = (
             (
                 await self.connection.execute(

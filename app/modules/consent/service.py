@@ -63,9 +63,8 @@ async def create_grant(
     if doctor.id == actor.id or profile.verification_status != "approved":
         deny()
     if body.organization_id is None:
-        await require_role(db, doctor, "doctor")
-    else:
-        await require_verified_membership(db, doctor, "doctor", body.organization_id)
+        deny()
+    await require_verified_membership(db, doctor, "doctor", body.organization_id)
 
     now = datetime.now(UTC)
     grant = AccessGrant(

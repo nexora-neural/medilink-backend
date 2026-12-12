@@ -100,9 +100,8 @@ async def require_doctor_grant(
     }:
         deny()
     if organization_id is None:
-        await require_verified_professional(session, user, "doctor")
-    else:
-        await require_verified_membership(session, user, "doctor", organization_id)
+        deny()
+    await require_verified_membership(session, user, "doctor", organization_id)
     now = datetime.now(UTC)
     grant_ids = select(AccessGrant.id).join(
         GrantCategory, GrantCategory.grant_id == AccessGrant.id
