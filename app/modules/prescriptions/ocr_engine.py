@@ -56,13 +56,13 @@ _NEGATED_DOSE_DIRECTIVE = re.compile(
 _PRESCRIBER = re.compile(r"(?im)^\s*(?:prescriber|doctor)\s*:\s*(?:dr\.?\s*)?(.+?)\s*$")
 _DOCTOR_LINE = re.compile(r"(?im)^\s*dr\.?\s+([A-Z][A-Za-z .'-]{1,120})\s*$")
 _ITEM_LINE = re.compile(
-    rf"^\s*(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{{1,100}}?)\s+"
+    rf"^\s*(?:medicine\s*:\s*)?(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{{1,100}}?)\s+"
     rf"(?P<strength>{_STRENGTH})"
     rf"(?:\s*(?:[-–:]\s*)(?P<directions>.+?))?\s*$",
     re.IGNORECASE,
 )
 _MEDICINE_NAME_ONLY = re.compile(
-    r"^\s*(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{0,100}?)\s*$"
+    r"^\s*(?:medicine\s*:\s*)?(?P<name>[A-Za-z][A-Za-z0-9 .()/',-]{0,100}?)\s*$"
 )
 _NON_MEDICINE_NAME = re.compile(
     r"(?i)^(?:take|use|apply|inject|inhale|instill|insert|dose|dosage|frequency|"
