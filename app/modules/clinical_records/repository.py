@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, literal, select, text, union_all
+from sqlalchemy import Text, and_, cast, func, literal, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.clinical_records.models import (
@@ -15,7 +15,7 @@ from app.modules.clinical_records.models import (
 from app.modules.clinical_records.schemas import ClinicalInput, ClinicalListQuery
 from app.modules.consent.models import AccessGrant, GrantCategory
 from app.modules.consultations.models import Consultation
-from app.modules.identity.models import Role, UserRole
+from app.modules.identity.models import Role, User, UserRole
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.profiles.models import ProfessionalProfile
 
@@ -233,7 +233,13 @@ async def list_records(db: AsyncSession, patient_id: UUID, query: ClinicalListQu
         filters.extend([records.c.recorded_at >= query.start, records.c.recorded_at < query.end])
     total = await db.scalar(select(func.count()).select_from(records).where(*filters))
     result = await db.execute(
-        select(records)
+        select(records, User.display_name.label("recorded_by_name"))
+        .select_from(
+            records.outerjoin(
+                User,
+                and_(records.c.recorded_by == User.id, records.c.source == "doctor"),
+            )
+        )
         .where(*filters)
         .order_by(records.c.created_at.desc(), records.c.id.desc(), records.c.type)
         .offset((query.page - 1) * query.page_size)

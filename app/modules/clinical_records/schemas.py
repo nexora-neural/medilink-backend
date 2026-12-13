@@ -58,8 +58,12 @@ class ClinicalRecordRead(BaseModel):
     correction_reason: str | None = None
 
 
+class ClinicalRecordListItem(ClinicalRecordRead):
+    recorded_by_name: str | None = None
+
+
 class ClinicalRecordReadPage(BaseModel):
-    items: list[ClinicalRecordRead]
+    items: list[ClinicalRecordListItem]
     page: int
     page_size: int
     total: int
