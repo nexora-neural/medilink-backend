@@ -1,6 +1,6 @@
 from types import SimpleNamespace
-from unittest import TestCase
-from unittest.mock import AsyncMock, patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -117,3 +117,96 @@ class NotificationsContractTests(TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["code"], "VALIDATION_ERROR")
         self.assertNotIn("not-a-uuid", response.text)
+
+
+class NotificationTriggerTests(IsolatedAsyncioTestCase):
+    async def test_create_notification_executes_idempotent_insert(self):
+        from app.modules.notifications.repository import create_notification
+
+        session = SimpleNamespace(execute=AsyncMock())
+        user_id = uuid4()
+        related_id = uuid4()
+
+        await create_notification(
+            session,
+            user_id=user_id,
+            notification_type="prescription_share_claimed",
+            title="Pharmacy is waiting for your confirmation",
+            body="Claimed",
+            related_type="prescription_share",
+            related_id=related_id,
+            dedupe_key=f"prescription_share_claimed:{related_id}",
+        )
+
+        session.execute.assert_awaited_once()
+
+    async def test_clinical_record_notifies_only_when_doctor_adds_record(self):
+        from app.modules.clinical_records import service as clinical_service
+
+        patient_id = uuid4()
+        doctor_id = uuid4()
+        record_id = uuid4()
+        body = SimpleNamespace(type="allergy")
+        created = SimpleNamespace(id=record_id)
+        db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+        record_read = SimpleNamespace(id=record_id)
+
+        with (
+            patch.object(clinical_service, "access", AsyncMock(return_value=("doctor", None))),
+            patch.object(clinical_service.repository, "insert_record", AsyncMock(return_value=created)),
+            patch.object(clinical_service.ClinicalRecordRead, "model_validate", return_value=record_read),
+            patch.object(clinical_service, "append_event", AsyncMock()),
+            patch.object(clinical_service, "create_notification", AsyncMock()) as notify,
+        ):
+            await clinical_service.create_record(
+                db, SimpleNamespace(id=doctor_id), patient_id, body, "req-1"
+            )
+
+        notify.assert_awaited_once()
+        self.assertEqual(notify.await_args.kwargs["user_id"], patient_id)
+        self.assertEqual(notify.await_args.kwargs["notification_type"], "clinical_record_added")
+
+    async def test_sharing_claim_notifies_patient(self):
+        from app.modules.prescriptions import sharing
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+        patient_id = uuid4()
+        pharmacist_id = uuid4()
+        org_id = uuid4()
+        share_id = uuid4()
+        share = SimpleNamespace(
+            id=share_id,
+            patient_user_id=patient_id,
+            status="created",
+            claim_expires_at=now + timedelta(minutes=15),
+            confirmed_access_expires_at=None,
+            claimed_by=None,
+            claimed_organization_id=None,
+            claimed_at=None,
+        )
+        db = SimpleNamespace(
+            scalar=AsyncMock(return_value=share_id),
+            flush=AsyncMock(),
+            commit=AsyncMock(),
+            rollback=AsyncMock(),
+        )
+        request = MagicMock()
+        actor = SimpleNamespace(id=pharmacist_id)
+        payload = SimpleNamespace(organization_id=org_id, claim_token="tok-123")
+
+        with (
+            patch.object(sharing, "pharmacy_check", AsyncMock()),
+            patch.object(sharing, "lock_share", AsyncMock(return_value=(SimpleNamespace(), share))),
+            patch.object(sharing, "active_rx"),
+            patch.object(sharing, "clock", AsyncMock(return_value=now)),
+            patch.object(sharing, "audit", AsyncMock()),
+            patch.object(sharing, "detail", AsyncMock(return_value=SimpleNamespace(id=share_id))),
+            patch.object(sharing, "create_notification", AsyncMock()) as notify,
+        ):
+            await sharing.claim(db, actor, request, payload)
+
+        notify.assert_awaited_once()
+        self.assertEqual(notify.await_args.kwargs["user_id"], patient_id)
+        self.assertEqual(notify.await_args.kwargs["notification_type"], "prescription_share_claimed")
+        self.assertEqual(notify.await_args.kwargs["title"], "Pharmacy is waiting for your confirmation")

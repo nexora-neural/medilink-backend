@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.notifications.models import Notification
@@ -64,4 +65,31 @@ async def get_owned(
         select(Notification)
         .where(Notification.id == notification_id, Notification.user_id == user_id)
         .execution_options(populate_existing=True)
+    )
+
+
+async def create_notification(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    notification_type: str,
+    title: str,
+    body: str,
+    dedupe_key: str,
+    related_type: str | None = None,
+    related_id: UUID | None = None,
+) -> None:
+    """Enqueue an idempotent in-app notification; caller owns commit and rollback."""
+    await session.execute(
+        insert(Notification)
+        .values(
+            user_id=user_id,
+            notification_type=notification_type,
+            title=title,
+            body=body,
+            related_type=related_type,
+            related_id=related_id,
+            dedupe_key=dedupe_key,
+        )
+        .on_conflict_do_nothing(index_elements=[Notification.dedupe_key])
     )
