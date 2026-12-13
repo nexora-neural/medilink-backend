@@ -50,6 +50,13 @@ def _parser() -> argparse.ArgumentParser:
         const=Path(__file__).with_name("seeding") / "shared_test_accounts.json",
         help="Bind shared test accounts; optionally supply another manifest path",
     )
+    parser.add_argument(
+        "--password-reset-accounts",
+        type=Path,
+        nargs="?",
+        const=Path(__file__).with_name("seeding") / "password_reset_test_accounts.json",
+        help="Also bind the isolated six-role password-reset test accounts",
+    )
     parser.add_argument("--patient-account", default="patient")
     parser.add_argument("--doctor-account", default="doctor")
     parser.add_argument(
@@ -149,17 +156,43 @@ async def _lock_seed_transaction(connection):
 
 
 async def _run(args: argparse.Namespace) -> int:
-    from app.database.seeding.test_accounts import bind_accounts, load_manifest
+    from app.database.seeding.test_accounts import (
+        bind_accounts,
+        load_manifest,
+        load_password_reset_manifest,
+    )
 
-    if args.test_accounts and args.account_map:
-        raise ValueError("Use either --test-accounts or --account-map")
+    if (args.test_accounts or args.password_reset_accounts) and args.account_map:
+        raise ValueError("Use test-account manifests or --account-map, not both")
+    if args.password_reset_accounts and not args.test_accounts:
+        args.test_accounts = Path(__file__).with_name("seeding") / "shared_test_accounts.json"
     manifest = (
         load_manifest(args.test_accounts, os.getenv("FIREBASE_PROJECT_ID", ""))
         if args.test_accounts
         else None
     )
-    with bind_accounts(manifest, args.profile):
-        return await _run_bound(args, manifest)
+    password_reset_manifest = (
+        load_password_reset_manifest(
+            args.password_reset_accounts, os.getenv("FIREBASE_PROJECT_ID", "")
+        )
+        if args.password_reset_accounts
+        else None
+    )
+    if password_reset_manifest:
+        shared_uids = {entry["uid"] for entry in manifest["accounts"].values()}
+        reset_uids = {entry["uid"] for entry in password_reset_manifest["accounts"].values()}
+        if shared_uids & reset_uids:
+            raise ValueError("Shared and password-reset account manifests must use distinct UIDs")
+    test_manifest = (
+        {
+            "shared": manifest,
+            "password_reset": password_reset_manifest,
+        }
+        if password_reset_manifest
+        else manifest
+    )
+    with bind_accounts(manifest, args.profile, password_reset_manifest):
+        return await _run_bound(args, test_manifest)
 
 
 async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
