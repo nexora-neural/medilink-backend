@@ -2,6 +2,8 @@
 
 The shared test project is `project-medilink-a22e7`. Its 22 email/password identities are created once. Developers reuse those Firebase identities against their independent local databases. No password, token, or service-account key is included in this repository.
 
+ML-286 password-reset identities are intentionally managed as a separate six-account group. Follow [password-reset-test-accounts.md](password-reset-test-accounts.md) for their isolated provisioning, seed flags, reservation, and credential handoff. Do not use the shared accounts to test password changes.
+
 ## Developer setup
 
 Create a **fresh** dedicated local PostgreSQL database and an empty, absolute private storage path. Set the database variables, `APP_ENV=local`, `PRIVATE_UPLOAD_DIR`, and `FIREBASE_PROJECT_ID=project-medilink-a22e7` in `.env`. Install the locked dependencies and apply the checked-in migrations with `python -m alembic upgrade head`.
@@ -65,5 +67,7 @@ This command writes to Firebase. Ordinary developers do **not** run it for each 
 ```sh
 python -m app.database.provision_test_accounts --project-id project-medilink-a22e7 --manifest /private/path/shared-accounts.json --credentials-output /private/path/shared-passwords.json --apply
 ```
+
+Use `--account-group password-reset` only for the six dedicated ML-286 reset accounts; the default group remains the existing shared 22 accounts. See the dedicated guide for the full command and safety requirements.
 
 The command checks all email/UID destinations before creating users. Existing expected identities are reused without password resets or status changes; unexpected identity collisions fail. Outputs are created exclusively and never overwritten. The credentials file is written before account creation to retain passwords if a later network request fails. A retry with new output filenames reuses already-created identities; retain the earlier password file for those identities. Neither output should be placed in source control; the password output is required to be outside this repository. Restrict password-file access on Windows using the local filesystem permissions as appropriate. Share login credentials only through the team's approved private channel.

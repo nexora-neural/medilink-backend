@@ -78,19 +78,44 @@ ACCOUNTS = (
     TestAccount("admin-suspended", "admin", "seed:{profile}:admin:902", "suspended"),
     TestAccount("superadmin-active", "super_admin", "synthetic:ml26:super_admin"),
 )
+
+# Reserved, isolated identities used only for password-reset workflow testing.
+# Their seed sources are outside the regular profile cohorts and existing shared
+# account mappings so resetting credentials cannot disrupt normal QA work.
+PASSWORD_RESET_ACCOUNTS = (
+    TestAccount("ml286-reset-patient", "patient", "seed:{profile}:patient:997"),
+    TestAccount(
+        "ml286-reset-doctor", "doctor", "seed:{profile}:doctor:900", verification="approved"
+    ),
+    TestAccount(
+        "ml286-reset-pharmacist",
+        "pharmacist",
+        "seed:{profile}:pharmacist:997",
+        verification="approved",
+    ),
+    TestAccount(
+        "ml286-reset-lab-staff",
+        "lab_staff",
+        "seed:{profile}:lab_staff:997",
+        verification="approved",
+    ),
+    TestAccount("ml286-reset-admin", "admin", "seed:{profile}:admin:997"),
+    TestAccount("ml286-reset-super-admin", "super_admin", "seed:{profile}:super_admin:997"),
+)
+ALL_TEST_ACCOUNTS = ACCOUNTS + PASSWORD_RESET_ACCOUNTS
 _BINDINGS = ContextVar("seed_test_account_bindings", default={})
 
 
-def load_manifest(path: Path, project_id: str):
+def _load_manifest(path: Path, project_id: str, accounts, label: str):
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("project_id") != project_id or not project_id:
-        raise ValueError("Test account manifest must match FIREBASE_PROJECT_ID")
-    accounts = data.get("accounts")
-    if not isinstance(accounts, dict) or set(accounts) != {a.name for a in ACCOUNTS}:
-        raise ValueError("Test account manifest must contain exactly the 22 named test accounts")
+        raise ValueError(f"{label} manifest must match FIREBASE_PROJECT_ID")
+    entries = data.get("accounts")
+    if not isinstance(entries, dict) or set(entries) != {a.name for a in accounts}:
+        raise ValueError(f"{label} manifest must contain exactly its named test accounts")
     uids = set()
-    for account in ACCOUNTS:
-        item = accounts[account.name]
+    for account in accounts:
+        item = entries[account.name]
         if not isinstance(item, dict) or set(item) != {"email", "uid"}:
             raise ValueError("Test account manifest entries require email and uid only")
         if (
@@ -105,15 +130,27 @@ def load_manifest(path: Path, project_id: str):
     return data
 
 
+def load_manifest(path: Path, project_id: str):
+    return _load_manifest(path, project_id, ACCOUNTS, "Shared test account")
+
+
+def load_password_reset_manifest(path: Path, project_id: str):
+    return _load_manifest(path, project_id, PASSWORD_RESET_ACCOUNTS, "Password-reset test account")
+
+
 @contextmanager
-def bind_accounts(manifest, profile):
+def bind_accounts(manifest, profile, password_reset_manifest=None):
     bindings = {}
-    if manifest:
-        for account in ACCOUNTS:
-            bindings[account.source.format(profile=profile)] = {
-                **manifest["accounts"][account.name],
-                "account": account,
-            }
+    for accounts, selected_manifest in (
+        (ACCOUNTS, manifest),
+        (PASSWORD_RESET_ACCOUNTS, password_reset_manifest),
+    ):
+        if selected_manifest:
+            for account in accounts:
+                bindings[account.source.format(profile=profile)] = {
+                    **selected_manifest["accounts"][account.name],
+                    "account": account,
+                }
     token = _BINDINGS.set(bindings)
     try:
         yield
@@ -146,11 +183,15 @@ def enabled():
     return bool(_BINDINGS.get())
 
 
+def bound_accounts():
+    return tuple(binding["account"] for binding in _BINDINGS.get().values())
+
+
 async def seed_extra_profiles(connection, profile, now, tracker):
     from app.database.seed_demo import sample_id
     from app.database.seeding.identities import _insert_if_missing
 
-    for account in ACCOUNTS:
+    for account in bound_accounts():
         if account.role not in {"doctor", "pharmacist", "lab_staff"}:
             continue
         if not account.source.startswith("synthetic:ml26:") or account.role == "doctor":
@@ -177,7 +218,7 @@ async def verify_test_accounts(connection, profile):
     tables = Base.metadata.tables
     users, roles, assignments = (tables[name] for name in ("users", "roles", "user_roles"))
     checks = []
-    for account in ACCOUNTS:
+    for account in bound_accounts():
         uid = mapped_uid(account.source.format(profile=profile))
         row = (
             (
@@ -219,7 +260,7 @@ async def seed_test_applications(connection, profile, reference, tracker):
     from app.database.seeding.identities import _insert_if_missing
 
     users = Base.metadata.tables["users"]
-    for account in ACCOUNTS:
+    for account in bound_accounts():
         state = account.verification
         if state is None or state == "not_submitted":
             continue

@@ -11,7 +11,7 @@ from app.database.seeding.assets import make_asset
 from app.database.seeding.identifiers import seed_id
 from app.database.seeding.profiles import SeedProfile
 from app.database.seeding.test_accounts import (
-    ACCOUNTS,
+    bound_accounts,
     enabled,
     mapped_uid,
     user_values,
@@ -181,7 +181,7 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
     await _ensure_account(connection, profile.name, "patient", 999, now, tracker)
 
     if enabled():
-        for account in ACCOUNTS:
+        for account in bound_accounts():
             source = account.source.format(profile=profile.name)
             if source.startswith(f"seed:{profile.name}:"):
                 await _ensure_account(
@@ -236,7 +236,7 @@ async def seed_identities(connection, profile: SeedProfile, tracker=None) -> dic
     if enabled():
         uids.update(
             mapped_uid(account.source.format(profile=profile.name))
-            for account in ACCOUNTS
+            for account in bound_accounts()
             if account.role in PROFESSIONAL_ROLES and account.source.startswith("seed:")
         )
     professional_ids = (
@@ -343,9 +343,7 @@ async def _seed_applications(connection, profile, professional_ids, now, tracker
         # as not_submitted. For shared test identities, supplemental applications
         # should reflect the account's verification state instead of assigning a
         # conflicting random decision that can appear as the latest application.
-        application_professionals = [
-            row for row in professional_ids if row[2] != "not_submitted"
-        ]
+        application_professionals = [row for row in professional_ids if row[2] != "not_submitted"]
         if not application_professionals:
             raise RuntimeError("Synthetic professional accounts are missing")
 
@@ -356,9 +354,7 @@ async def _seed_applications(connection, profile, professional_ids, now, tracker
         status = (
             verification_status
             if enabled()
-            else ("pending", "approved", "rejected", "more_info_requested", "suspended")[
-                index % 5
-            ]
+            else ("pending", "approved", "rejected", "more_info_requested", "suspended")[index % 5]
         )
         application_id = seed_id(profile.name, "verification-application", f"{index:04d}")
         await _insert_if_missing(
