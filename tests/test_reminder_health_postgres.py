@@ -174,22 +174,36 @@ async def test_worker_pass_failure_and_recovery_persist_for_both_tasks():
 
 
 async def test_http_database_unavailable_returns_error():
-    bad_url = make_url(URL).set(host="127.0.0.1", port=1)
-    engine = create_async_engine(bad_url, connect_args={"timeout": 1})
-    sessions = async_sessionmaker(engine)
+    request_engine = create_async_engine(URL)
+    request_sessions = async_sessionmaker(request_engine, expire_on_commit=False)
+    bad_url = make_url(URL).set(host="127.0.0.1", port=1, query={})
+    audit_engine = create_async_engine(bad_url, connect_args={"timeout": 1})
+    audit_sessions = async_sessionmaker(audit_engine)
+    firebase_uid = f"synthetic-audit-unavailable-{uuid4()}"
+
+    async with request_sessions.begin() as db:
+        role = await db.scalar(select(Role).where(Role.code == "admin"))
+        if role is None:
+            role = Role(code="admin", label="Admin")
+            db.add(role)
+            await db.flush()
+        user = User(firebase_uid=firebase_uid, display_name="Synthetic", status="active")
+        db.add(user)
+        await db.flush()
+        db.add(UserRole(user_id=user.id, role_id=role.id))
 
     async def database():
-        async with sessions() as db:
+        async with request_sessions() as db:
             yield db
 
     async def identity():
-        return {"uid": "synthetic-unavailable"}
+        return {"uid": firebase_uid}
 
     async def allow_rate_limit():
         pass
 
     previous = getattr(app.state, "audit_session_factory", None)
-    app.state.audit_session_factory = sessions
+    app.state.audit_session_factory = audit_sessions
     try:
         with patch.dict(
             app.dependency_overrides,
@@ -210,4 +224,5 @@ async def test_http_database_unavailable_returns_error():
             del app.state.audit_session_factory
         else:
             app.state.audit_session_factory = previous
-        await engine.dispose()
+        await audit_engine.dispose()
+        await request_engine.dispose()
