@@ -45,7 +45,95 @@ def _printed_page(
     return image
 
 
+def _printed_labeled_page(*, split_strength: bool = False):
+    image = Image.new("RGB", (1700, 1200), "white")
+    draw = ImageDraw.Draw(image)
+    medicine_lines = (
+        ("Medicine: Cetirizine", "10 mg")
+        if split_strength
+        else ("Medicine: Cetirizine 10 mg",)
+    )
+    for number, line in enumerate(
+        (
+            "MEDILINK SYNTHETIC PRESCRIPTION",
+            *medicine_lines,
+            "Dose: 1 tablet",
+            "Frequency: once daily",
+            "Duration: 5 days",
+        )
+    ):
+        draw.text((90, 100 + number * 150), line, fill="black", font=_font())
+    return image
+
+
 class PrescriptionOcrParserTests(unittest.TestCase):
+    def test_labeled_multiline_medicine_details_are_extracted(self):
+        result = extract_fields(
+            "Medicine: Cetirizine 10 mg\n"
+            "Dose: 1 tablet\n"
+            "Frequency: once daily\n"
+            "Duration: 5 days"
+        )
+
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
+
+    def test_capitalized_medicine_label_with_split_strength(self):
+        result = extract_fields(
+            "Medicine: Cetirizine\n"
+            "10 mg\n"
+            "Dose: 1 tablet\n"
+            "Frequency: once daily\n"
+            "Duration: 5 days"
+        )
+
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
+
+    def test_labeled_multiline_details_stay_with_their_medicine(self):
+        result = extract_fields(
+            "Medicine: Cetirizine 10 mg\n"
+            "Dose: 1 tablet\n"
+            "Frequency: once daily\n"
+            "Duration: 5 days\n"
+            "Medicine: Amoxicillin 500 mg\n"
+            "Dose: 2 capsules\n"
+            "Frequency: twice daily\n"
+            "Duration: 7 days"
+        )
+
+        self.assertEqual(len(result["items"]), 2)
+        first, second = result["items"]
+        self.assertEqual(first["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(first["dose_text"], "1 tablet")
+        self.assertEqual(first["frequency"], "once daily")
+        self.assertEqual(first["duration_days"], 5)
+        self.assertEqual(second["medicine_name_snapshot"], "Amoxicillin")
+        self.assertEqual(second["dose_text"], "2 capsules")
+        self.assertEqual(second["frequency"], "twice daily")
+        self.assertEqual(second["duration_days"], 7)
+
+    def test_ambiguous_labeled_dose_is_left_for_patient_review(self):
+        result = extract_fields(
+            "Medicine: Cetirizine 10 mg\n"
+            "Dose: Take 1 tablet and ½\n"
+            "Frequency: once daily\n"
+            "Duration: 5 days"
+        )
+
+        self.assertEqual(len(result["items"]), 1)
+        self.assertIsNone(result["items"][0]["dose_text"])
+
     def test_product_strength_is_returned_separately_from_the_dose(self):
         result = extract_fields(
             "Amoxicillin 500 mg - Take 1 tablet once daily for 5 days"
@@ -123,10 +211,16 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
         media_type: str,
         *,
         directions: str = "Take 1 capsule three times a day for 5 days",
+        labeled: bool = False,
+        split_strength: bool = False,
     ) -> tuple[str, int]:
         key = uuid4().hex
         target = Path(settings.private_upload_dir) / key
-        image = _printed_page(directions)
+        image = (
+            _printed_labeled_page(split_strength=split_strength)
+            if labeled
+            else _printed_page(directions)
+        )
         if extension == "pdf":
             image.save(target, format="PDF", resolution=300.0)
         else:
@@ -154,6 +248,42 @@ class PrescriptionOcrRealEngineTests(unittest.TestCase):
                 self.assertEqual(fields["items"][0]["dose_text"], "1 capsule")
                 self.assertEqual(fields["items"][0]["frequency"], "three times a day")
                 self.assertNotIn("raw_text", fields)
+
+    def test_real_ocr_extracts_labeled_multiline_prescription_details(self):
+        key, size = self.save_as_private_document(
+            "png", "image/png", labeled=True
+        )
+
+        fields = extract_document_fields(
+            storage_key=key,
+            byte_size=size,
+            media_type="image/png",
+        )
+
+        item = fields["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
+
+    def test_real_ocr_extracts_capitalized_label_with_split_strength(self):
+        key, size = self.save_as_private_document(
+            "png", "image/png", labeled=True, split_strength=True
+        )
+
+        fields = extract_document_fields(
+            storage_key=key,
+            byte_size=size,
+            media_type="image/png",
+        )
+
+        item = fields["items"][0]
+        self.assertEqual(item["medicine_name_snapshot"], "Cetirizine")
+        self.assertEqual(item["strength"], "10 mg")
+        self.assertEqual(item["dose_text"], "1 tablet")
+        self.assertEqual(item["frequency"], "once daily")
+        self.assertEqual(item["duration_days"], 5)
 
     def test_real_ocr_does_not_prefill_a_partially_read_additive_dose(self):
         for directions in (
