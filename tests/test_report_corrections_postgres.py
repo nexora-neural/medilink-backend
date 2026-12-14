@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from app.core.config import settings
 from app.modules.documents import storage
 from app.modules.documents.models import Document
 from app.modules.laboratory.models import LabUploadRequest, Report
@@ -20,17 +21,17 @@ from tests import test_report_api_postgres as fixtures
 
 class ReportCorrectionPostgresTests(fixtures.ReportPostgresTests):
     async def asyncSetUp(self):
+        real_download_path = storage.get_download_path
         await super().asyncSetUp()
 
         temporary_directory = TemporaryDirectory(prefix="ml124-tests-")
         self.addCleanup(temporary_directory.cleanup)
         self.upload_root = Path(temporary_directory.name)
 
-        root_patch = patch.object(
-            storage, "_root", return_value=self.upload_root
-        )
+        root_patch = patch.object(settings, "private_upload_dir", str(self.upload_root))
         root_patch.start()
         self.addCleanup(root_patch.stop)
+        storage.get_download_path.side_effect = real_download_path
 
         async def save(upload):
             content = await upload.read()

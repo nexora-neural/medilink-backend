@@ -12,6 +12,7 @@ from app.modules.audit.service import append_event
 from app.modules.clinical_records.repository import current_roles
 from app.modules.dispensing.models import DispensingEventsModel, DispensingItemsModel
 from app.modules.identity.models import User
+from app.modules.notifications.repository import create_notification
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.prescriptions.core_models import Prescription, PrescriptionItem
 from app.modules.prescriptions.lifecycle import fail
@@ -176,6 +177,16 @@ async def claim(db, actor, request, payload):
     share.claimed_at, share.status = now, "claimed"
     await db.flush()
     await audit(db, actor, request, share, "claimed")
+    await create_notification(
+        db,
+        user_id=share.patient_user_id,
+        notification_type="prescription_share_claimed",
+        title="Pharmacy is waiting for your confirmation",
+        body="A pharmacist has claimed your prescription share code. Open Prescription sharing to verify the pharmacy and confirm access.",
+        related_type="prescription_share",
+        related_id=share.id,
+        dedupe_key=f"prescription_share_claimed:{share.id}",
+    )
     result = await detail(db, share)
     await db.commit()
     return result
@@ -261,16 +272,21 @@ async def operate(db, actor, request, share_id, action, payload=None):
                     remaining_quantity=max(Decimal(0), (item.quantity or Decimal(0)) - dispensed),
                 )
             )
-        patient, issuer = (
+        patient, issuer, patient_profile = (
             await db.get(User, rx.patient_user_id),
             await db.get(User, rx.prescriber_user_id),
+            await db.get(PatientProfile, rx.patient_user_id),
         )
         profile = await db.get(ProfessionalProfile, issuer.id)
         result = dict(
             prescription_id=rx.id,
             source="doctor",
             status="active",
-            patient=dict(patient_user_id=patient.id, display_name=patient.display_name),
+            patient=dict(
+                patient_user_id=patient.id,
+                display_name=patient.display_name,
+                date_of_birth=patient_profile.date_of_birth if patient_profile else None,
+            ),
             issuer=dict(
                 user_id=issuer.id,
                 display_name=issuer.display_name,
