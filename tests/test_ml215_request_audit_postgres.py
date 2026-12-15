@@ -169,27 +169,21 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
         previous = getattr(app.state, "audit_session_factory", None)
         app.state.audit_session_factory = self.sessions
         try:
-            with (
-                patch("app.api.router.check_database_connection", new=AsyncMock()),
-                patch("app.main.check_database_connection", new=AsyncMock()),
-            ):
+            with patch("app.api.router.check_database_connection", new=AsyncMock()):
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test"
                 ) as client:
                     unknown = await client.get("/api/v1/synthetic-private/health")
                     api_health = await client.get("/api/v1/health/database")
                     process_health = await client.get("/health")
-                    database_health = await client.get("/health/database")
             self.assertEqual(unknown.status_code, 404)
             self.assertEqual(api_health.status_code, 200)
             self.assertEqual(process_health.status_code, 200)
-            self.assertEqual(database_health.status_code, 200)
             async with self.sessions() as session:
                 responses = {
                     "unknown": unknown,
                     "api_health": api_health,
                     "process_health": process_health,
-                    "database_health": database_health,
                 }
                 events = {
                     name: await session.scalar(
@@ -205,12 +199,11 @@ class RequestAuditPostgresTests(IsolatedAsyncioTestCase):
             self.assertEqual(unknown_event.outcome, "failed")
             self.assertEqual(unknown_event.metadata_["route"], "unmatched")
             self.assertNotIn("synthetic-private", str(unknown_event.metadata_))
-            for name in ("api_health", "process_health", "database_health"):
+            for name in ("api_health", "process_health"):
                 self.assertIsNotNone(events[name], name)
                 self.assertEqual(events[name].outcome, "success", name)
             self.assertEqual(events["api_health"].metadata_["route"], "/health/database")
             self.assertEqual(events["process_health"].metadata_["route"], "/health")
-            self.assertEqual(events["database_health"].metadata_["route"], "/health/database")
         finally:
             if previous is None:
                 del app.state.audit_session_factory
@@ -1426,7 +1419,6 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
                     },
                 ),
                 patch("app.api.router.check_database_connection", new=AsyncMock()),
-                patch("app.main.check_database_connection", new=AsyncMock()),
                 patch(
                     "app.modules.integrations.auth.require_integration_rate_limit",
                     new=AsyncMock(),
@@ -1549,7 +1541,6 @@ class AllOperationRequestAuditPostgresTests(IsolatedAsyncioTestCase):
             with (
                 patch.dict(app.dependency_overrides, {get_session: database}),
                 patch("app.api.router.check_database_connection", new=AsyncMock()),
-                patch("app.main.check_database_connection", new=AsyncMock()),
             ):
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test"
