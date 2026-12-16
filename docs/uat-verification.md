@@ -3,7 +3,7 @@
 Use a dedicated migrated PostgreSQL database, private storage directory, and unique
 loopback ports. Set up Redis, Celery Beat, the reminder worker, and the OCR worker
 using [the worker guide](reminder-workers.md). Use synthetic identities and data.
-See [the seed guide](seed-qa-guide.md) for the optional two-day calendar.
+See [the seed guide](seed-qa-guide.md) for the configurable medication calendar (two days by default).
 
 ## Audit and worker checks
 

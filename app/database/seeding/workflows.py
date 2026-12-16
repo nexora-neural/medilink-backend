@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.database.base import Base
 from app.database.seed_synthetic_journeys import demo_id, global_demo_id
+from app.database.seeding.calendar_config import DEFAULT_UAT_CALENDAR_DAYS
 from app.database.seeding.identifiers import seed_id
 from app.database.seeding.profiles import SeedProfile
 from app.database.seeding.test_accounts import enabled
@@ -301,13 +302,13 @@ async def _seed_schedules_and_doses(
     return schedule_ids
 
 
-def calendar_dose_times(reference_date):
-    """Two local morning doses for a synthetic UAT reference date."""
+def calendar_dose_times(reference_date, days=DEFAULT_UAT_CALENDAR_DAYS):
+    """Return one local 08:00 medication occurrence time per calendar day."""
     return [
         datetime.combine(
             reference_date + timedelta(days=offset), time(8), tzinfo=COLOMBO
         ).astimezone(UTC)
-        for offset in range(2)
+        for offset in range(days)
     ]
 
 
@@ -323,12 +324,19 @@ def calendar_dose_status(instant, reference_date, now):
 
 
 async def seed_uat_calendar(
-    connection, profile, scenario, patient_id, item_id, reference_date, tracker
+    connection,
+    profile,
+    scenario,
+    patient_id,
+    item_id,
+    reference_date,
+    tracker,
+    calendar_days=DEFAULT_UAT_CALENDAR_DAYS,
 ):
-    """Add a dedicated schedule and due vaccination examples to a fresh UAT profile."""
+    """Add a daily medication schedule and two vaccination examples to a UAT profile."""
     schedule_id = seed_id(profile.name, "uat-calendar-schedule", scenario)
     starts = datetime.combine(reference_date, time.min, tzinfo=COLOMBO).astimezone(UTC)
-    doses = calendar_dose_times(reference_date)
+    doses = calendar_dose_times(reference_date, calendar_days)
     await _insert(
         connection,
         "medication_schedules",
@@ -340,7 +348,7 @@ async def seed_uat_calendar(
             "starts_at": starts,
             "confirmed_at": starts,
             "ends_at": datetime.combine(
-                reference_date + timedelta(days=2), time.min, tzinfo=COLOMBO
+                reference_date + timedelta(days=calendar_days), time.min, tzinfo=COLOMBO
             ).astimezone(UTC),
             "status": "active",
             "occurrences_generated_through": doses[-1],
@@ -372,6 +380,7 @@ async def seed_uat_calendar(
             ("id",),
             tracker,
         )
+    for offset in range(2):
         await _insert(
             connection,
             "vaccinations",
@@ -844,6 +853,7 @@ async def seed_supplemental_journey(
     medicine_ids: list,
     tracker=None,
     calendar_reference=None,
+    calendar_days=DEFAULT_UAT_CALENDAR_DAYS,
 ) -> None:
     """Expand one base journey with pagination, history, and module fixtures."""
     patient_id = await _user_id(connection, patient_uid)
@@ -888,6 +898,7 @@ async def seed_supplemental_journey(
             items_by_rx[0][1],
             calendar_reference,
             tracker,
+            calendar_days=calendar_days,
         )
     report_ids = await _seed_reports(connection, profile, scenario, patient_id, reference, tracker)
     vaccine_ids = await _seed_measurements_and_vaccinations(

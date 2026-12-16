@@ -60,26 +60,29 @@ PostgreSQL tests require DEMO_SEED_TEST_DATABASE_URL to point to a dedicated mig
 - Reset preview lists owned rows/files. If append-only decisions exist, confirmed reset is refused before deletion. Create a new disposable DB and private directory for a fully clean profile.
 - Do not run unrelated test suites concurrently against one database. The seed lock coordinates seed commands, not arbitrary application tests.
 
-## Two-day UAT calendar
+## Configurable UAT calendar
 
 For a fresh, dedicated local database and private storage directory, add `--uat-calendar`
-to the seed command. Select the local calendar date explicitly, for example
+to the seed command. The medication window defaults to two days; use `--calendar-days 14`
+for a two-week run of daily medication occurrences. Select the local calendar date explicitly,
+for example:
 
 ~~~sh
-python -m app.database.seed --profile qa --reference-date 2026-12-16 --uat-calendar --apply --json
+python -m app.database.seed --profile qa --reference-date 2026-12-16 --uat-calendar --calendar-days 14 --apply --json
 python -m app.database.seed --profile qa --verify --json
 ~~~
 
-The option adds a two-day, 08:00 Asia/Colombo medication schedule and one vaccination
-due on each of those days for every normal profile patient. Empty and suspended
-negative-test accounts remain outside this cohort. Existing historical fixtures are
-preserved. Today's dose status uses the current local clock. Other reference dates
-use a 12:00 UTC snapshot. The schedule ends at the start of the third local day.
+Each normal profile patient receives an 08:00 Asia/Colombo medication occurrence on every
+configured day, plus two separate synthetic vaccination due-date examples on the first two
+calendar days. Empty and suspended negative-test accounts remain outside this cohort. Existing
+historical fixtures are preserved. Today's dose status uses the current local clock. Other
+reference dates use a 12:00 UTC snapshot. The schedule ends at the start of the local day
+after the final medication occurrence. The supported medication window is 1–90 days.
 
-The calendar option and reference date are fixed for the lifetime of that seeded
-profile. Reapplying the same options is safe. To test a new date, create a fresh
-local database and storage directory. The command refuses to change calendar mode
-or date on an existing profile. Never target a shared or production database.
+The calendar option, duration, and reference date are fixed for the lifetime of that seeded
+profile. Reapplying the same options is safe. To change the date or duration, create a fresh
+local database and storage directory. The command refuses to change calendar mode, date, or
+duration on an existing profile. Never target a shared or production database.
 
 Run `--verify` before exercising write flows or workers. Seed ownership verification
 also checks stored row snapshots, so normal application writes or worker changes can

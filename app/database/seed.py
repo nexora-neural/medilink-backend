@@ -15,6 +15,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from app.database.seeding.calendar_config import (
+    DEFAULT_UAT_CALENDAR_DAYS,
+    MAX_UAT_CALENDAR_DAYS,
+)
 from app.database.seeding.identifiers import SEED_VERSION
 
 
@@ -43,7 +47,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--uat-calendar",
         action="store_true",
-        help="Add two days of medication and vaccination fixtures to a fresh UAT profile",
+        help="Add medication and vaccination fixtures to a fresh UAT profile",
+    )
+    parser.add_argument(
+        "--calendar-days",
+        type=int,
+        help=(
+            "Medication schedule duration with --uat-calendar "
+            f"(1-{MAX_UAT_CALENDAR_DAYS} days; default {DEFAULT_UAT_CALENDAR_DAYS})"
+        ),
     )
     parser.add_argument(
         "--account-map", type=Path, help="Local JSON map of scenario account names to Firebase UIDs"
@@ -69,6 +81,17 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--verbose", action="store_true")
     return parser
+
+
+def _calendar_days(args: argparse.Namespace) -> int | None:
+    if args.calendar_days is not None and not args.uat_calendar:
+        raise ValueError("--calendar-days requires --uat-calendar")
+    if not args.uat_calendar:
+        return None
+    days = DEFAULT_UAT_CALENDAR_DAYS if args.calendar_days is None else args.calendar_days
+    if not 1 <= days <= MAX_UAT_CALENDAR_DAYS:
+        raise ValueError(f"--calendar-days must be between 1 and {MAX_UAT_CALENDAR_DAYS}")
+    return days
 
 
 def _load_local_environment() -> None:
@@ -201,6 +224,7 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
+    calendar_days = _calendar_days(args)
     from app.database.seeding.profiles import PROFILES, SCENARIOS
 
     if args.list_profiles:
@@ -268,6 +292,15 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                     raise RuntimeError(
                         "No local ownership record exists for this profile; apply it first"
                     )
+                if args.calendar_days is not None and (
+                    not tracker.metadata.get("uat_calendar")
+                    or args.calendar_days
+                    != tracker.metadata.get("calendar_days", DEFAULT_UAT_CALENDAR_DAYS)
+                ):
+                    raise ValueError(
+                        "UAT calendar duration differs from the existing profile; "
+                        "use the recorded --calendar-days value"
+                    )
                 checks = await verify_profile(
                     connection,
                     profile,
@@ -283,6 +316,9 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                             profile,
                             tracker.metadata["account_uids"]["patient"],
                             date.fromisoformat(tracker.metadata["reference_date"]),
+                            calendar_days=tracker.metadata.get(
+                                "calendar_days", DEFAULT_UAT_CALENDAR_DAYS
+                            ),
                         )
                     )
                 elif args.uat_calendar:
@@ -353,6 +389,15 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                 ):
                     raise ValueError(
                         "UAT calendar reference date differs from the existing profile; "
+                        "use a fresh database and private storage directory"
+                    )
+                if (
+                    args.uat_calendar
+                    and tracker.metadata.get("calendar_days", DEFAULT_UAT_CALENDAR_DAYS)
+                    != calendar_days
+                ):
+                    raise ValueError(
+                        "UAT calendar duration differs from the existing profile; "
                         "use a fresh database and private storage directory"
                     )
             if args.reset:
@@ -491,6 +536,7 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                         medicine_ids,
                         tracker=tracker,
                         calendar_reference=args.reference_date if args.uat_calendar else None,
+                        calendar_days=calendar_days or DEFAULT_UAT_CALENDAR_DAYS,
                     )
                 if test_manifest:
                     from app.database.seeding.test_accounts import seed_test_applications
@@ -500,6 +546,7 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                     {
                         "reference_date": args.reference_date.isoformat(),
                         "uat_calendar": args.uat_calendar,
+                        "calendar_days": calendar_days,
                         "test_accounts": test_manifest,
                         "account_uids": {
                             role: [
@@ -539,6 +586,7 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                             profile,
                             tracker.metadata["account_uids"]["patient"],
                             args.reference_date,
+                            calendar_days=calendar_days or DEFAULT_UAT_CALENDAR_DAYS,
                         )
                     )
                 verification = {
