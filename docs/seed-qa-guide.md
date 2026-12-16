@@ -59,3 +59,32 @@ PostgreSQL tests require DEMO_SEED_TEST_DATABASE_URL to point to a dedicated mig
 - Test ownership, current grants/categories, organization membership, role, account status, and professional verification separately.
 - Reset preview lists owned rows/files. If append-only decisions exist, confirmed reset is refused before deletion. Create a new disposable DB and private directory for a fully clean profile.
 - Do not run unrelated test suites concurrently against one database. The seed lock coordinates seed commands, not arbitrary application tests.
+
+## Two-day UAT calendar
+
+For a fresh, dedicated local database and private storage directory, add `--uat-calendar`
+to the seed command. Select the local calendar date explicitly, for example
+
+~~~sh
+python -m app.database.seed --profile qa --reference-date 2026-12-16 --uat-calendar --apply --json
+python -m app.database.seed --profile qa --verify --json
+~~~
+
+The option adds a two-day, 08:00 Asia/Colombo medication schedule and one vaccination
+due on each of those days for every normal profile patient. Empty and suspended
+negative-test accounts remain outside this cohort. Existing historical fixtures are
+preserved. Today's dose status uses the current local clock. Other reference dates
+use a 12:00 UTC snapshot. The schedule ends at the start of the third local day.
+
+The calendar option and reference date are fixed for the lifetime of that seeded
+profile. Reapplying the same options is safe. To test a new date, create a fresh
+local database and storage directory. The command refuses to change calendar mode
+or date on an existing profile. Never target a shared or production database.
+
+Run `--verify` before exercising write flows or workers. Seed ownership verification
+also checks stored row snapshots, so normal application writes or worker changes can
+make that verification fail afterwards. Calendar checks during seed verification
+confirm the expected patient links, dose times and vaccination dates. Start the
+reminder workers and inspect the intended account in the UI for current status and
+notification behavior. The vaccination worker only queues reminders for the
+selected due date and does not guarantee external delivery.

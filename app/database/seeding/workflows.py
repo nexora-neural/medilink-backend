@@ -301,6 +301,95 @@ async def _seed_schedules_and_doses(
     return schedule_ids
 
 
+def calendar_dose_times(reference_date):
+    """Two local morning doses for a synthetic UAT reference date."""
+    return [
+        datetime.combine(
+            reference_date + timedelta(days=offset), time(8), tzinfo=COLOMBO
+        ).astimezone(UTC)
+        for offset in range(2)
+    ]
+
+
+def calendar_dose_status(instant, reference_date, now):
+    """Use the current local clock for today's seed and a fixed snapshot for other dates."""
+    local_today = now.astimezone(COLOMBO).date()
+    as_of = (
+        now
+        if reference_date == local_today
+        else datetime.combine(reference_date, time(12), tzinfo=UTC)
+    )
+    return "upcoming" if instant > as_of else "due" if instant == as_of else "unreported"
+
+
+async def seed_uat_calendar(
+    connection, profile, scenario, patient_id, item_id, reference_date, tracker
+):
+    """Add a dedicated schedule and due vaccination examples to a fresh UAT profile."""
+    schedule_id = seed_id(profile.name, "uat-calendar-schedule", scenario)
+    starts = datetime.combine(reference_date, time.min, tzinfo=COLOMBO).astimezone(UTC)
+    doses = calendar_dose_times(reference_date)
+    await _insert(
+        connection,
+        "medication_schedules",
+        {
+            "id": schedule_id,
+            "prescription_item_id": item_id,
+            "patient_user_id": patient_id,
+            "timezone": "Asia/Colombo",
+            "starts_at": starts,
+            "confirmed_at": starts,
+            "ends_at": datetime.combine(
+                reference_date + timedelta(days=2), time.min, tzinfo=COLOMBO
+            ).astimezone(UTC),
+            "status": "active",
+            "occurrences_generated_through": doses[-1],
+        },
+        ("id",),
+        tracker,
+    )
+    await _insert(
+        connection,
+        "schedule_times",
+        {
+            "id": seed_id(profile.name, "uat-calendar-time", scenario),
+            "schedule_id": schedule_id,
+            "time_of_day": time(8),
+        },
+        ("id",),
+        tracker,
+    )
+    for offset, instant in enumerate(doses):
+        await _insert(
+            connection,
+            "dose_occurrences",
+            {
+                "id": seed_id(profile.name, "uat-calendar-dose", f"{scenario}:{offset}"),
+                "schedule_id": schedule_id,
+                "scheduled_for": instant,
+                "status": calendar_dose_status(instant, reference_date, datetime.now(UTC)),
+            },
+            ("id",),
+            tracker,
+        )
+        await _insert(
+            connection,
+            "vaccinations",
+            {
+                "id": seed_id(profile.name, "uat-calendar-vaccination", f"{scenario}:{offset}"),
+                "patient_user_id": patient_id,
+                "vaccine_name": f"Synthetic UAT vaccine {offset + 1}",
+                "administered_on": reference_date - timedelta(days=365),
+                "next_dose_on": reference_date + timedelta(days=offset),
+                "recorded_by": patient_id,
+                "source": "patient",
+                "notes": "Synthetic UAT calendar fixture; not clinical guidance.",
+            },
+            ("id",),
+            tracker,
+        )
+
+
 async def _seed_reports(connection, profile, scenario, patient_id, reference, tracker):
     tables = Base.metadata.tables
     users = tables["users"]
@@ -754,6 +843,7 @@ async def seed_supplemental_journey(
     reference: datetime,
     medicine_ids: list,
     tracker=None,
+    calendar_reference=None,
 ) -> None:
     """Expand one base journey with pagination, history, and module fixtures."""
     patient_id = await _user_id(connection, patient_uid)
@@ -789,6 +879,16 @@ async def seed_supplemental_journey(
         reference,
         tracker,
     )
+    if calendar_reference is not None:
+        await seed_uat_calendar(
+            connection,
+            profile,
+            scenario,
+            patient_id,
+            items_by_rx[0][1],
+            calendar_reference,
+            tracker,
+        )
     report_ids = await _seed_reports(connection, profile, scenario, patient_id, reference, tracker)
     vaccine_ids = await _seed_measurements_and_vaccinations(
         connection, profile, scenario, patient_id, reference, tracker

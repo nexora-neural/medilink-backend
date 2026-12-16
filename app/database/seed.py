@@ -41,6 +41,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--reference-date", type=date.fromisoformat, default=date.today())
     parser.add_argument(
+        "--uat-calendar",
+        action="store_true",
+        help="Add two days of medication and vaccination fixtures to a fresh UAT profile",
+    )
+    parser.add_argument(
         "--account-map", type=Path, help="Local JSON map of scenario account names to Firebase UIDs"
     )
     parser.add_argument(
@@ -269,6 +274,19 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                     tracker.metadata["account_uids"],
                     storage_root,
                 )
+                if tracker.metadata.get("uat_calendar"):
+                    from app.database.seeding.calendar import verify_uat_calendar
+
+                    checks.extend(
+                        await verify_uat_calendar(
+                            connection,
+                            profile,
+                            tracker.metadata["account_uids"]["patient"],
+                            date.fromisoformat(tracker.metadata["reference_date"]),
+                        )
+                    )
+                elif args.uat_calendar:
+                    raise ValueError("This profile was not created with --uat-calendar")
                 if test_manifest:
                     from app.database.seeding.test_accounts import verify_test_accounts
 
@@ -323,6 +341,20 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                 return 0 if summary["passed"] else 1
 
             profile_data = tracker.profile_data()
+            if profile_data and (args.apply or args.dry_run):
+                if bool(tracker.metadata.get("uat_calendar")) != args.uat_calendar:
+                    raise ValueError(
+                        "UAT calendar mode differs from the existing profile; use a fresh database "
+                        "and private storage directory"
+                    )
+                if (
+                    args.uat_calendar
+                    and tracker.metadata.get("reference_date") != args.reference_date.isoformat()
+                ):
+                    raise ValueError(
+                        "UAT calendar reference date differs from the existing profile; "
+                        "use a fresh database and private storage directory"
+                    )
             if args.reset:
                 if profile_data is None:
                     _print(
@@ -458,6 +490,7 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                         reference,
                         medicine_ids,
                         tracker=tracker,
+                        calendar_reference=args.reference_date if args.uat_calendar else None,
                     )
                 if test_manifest:
                     from app.database.seeding.test_accounts import seed_test_applications
@@ -466,6 +499,7 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                 tracker.set_metadata(
                     {
                         "reference_date": args.reference_date.isoformat(),
+                        "uat_calendar": args.uat_calendar,
                         "test_accounts": test_manifest,
                         "account_uids": {
                             role: [
@@ -496,6 +530,17 @@ async def _run_bound(args: argparse.Namespace, test_manifest=None) -> int:
                     verification_root,
                 )
                 verification_checks.extend(test_checks)
+                if args.uat_calendar:
+                    from app.database.seeding.calendar import verify_uat_calendar
+
+                    verification_checks.extend(
+                        await verify_uat_calendar(
+                            connection,
+                            profile,
+                            tracker.metadata["account_uids"]["patient"],
+                            args.reference_date,
+                        )
+                    )
                 verification = {
                     "passed": all(item["passed"] for item in verification_checks),
                     "check_count": len(verification_checks),
