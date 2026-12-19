@@ -22,14 +22,33 @@ FastAPI backend for the **MediLink** connected healthcare platform, structured a
 
 ## Project Architecture & Folder Structure
 ```text
-app/
-├── core/           # Config, database session, Firebase auth, rate limiting, logging
-├── database/       # ORM models, Alembic integration, synthetic QA/demo seeders
-├── modules/        # Domain modules (accounts, clinical_records, prescriptions, medication, dispensing, reports, notifications, administration, fhir, etc.)
-└── main.py         # FastAPI application entrypoint & router registration
-alembic/            # Database schema migrations
-tests/              # Pytest unit and integration test suites
-docs/               # Setup, seeding, and QA guides
+medilink-backend/
+├── app/
+│   ├── main.py                         # FastAPI application entrypoint, CORS & router registration
+│   ├── core/                           # Settings, async DB engine, Firebase auth, rate limits, logging
+│   ├── database/
+│   │   ├── models.py                   # Central SQLAlchemy ORM model registry
+│   │   ├── seed.py                     # CLI seeder for local demo & QA profiles
+│   │   └── seeding/                    # Synthetic fixture generators & verification checks
+│   └── modules/                        # Modular monolith domain packages (router → service → repository)
+│       ├── accounts/                   # User profiles, auth onboarding, role/org context
+│       ├── administration/             # Admin & Super Admin orgs, applications, account support, operations
+│       ├── clinical_records/           # Conditions, allergies, diagnoses, notes & corrections
+│       ├── prescriptions/              # Doctor prescriptions, templates, PDF export & pharmacy sharing
+│       ├── medication/                 # Medication schedules, dose occurrences, adherence & snooze
+│       ├── dispensing/                 # Pharmacist dispensing events & history
+│       ├── reports/                    # Lab & patient reports, lab upload requests & corrections
+│       ├── documents/                  # Private file upload/download & storage management
+│       ├── measurements/               # Patient health measurements & trends
+│       ├── vaccinations/               # Vaccination records & versioning
+│       ├── notifications/              # In-app notifications & preferences
+│       ├── audit/                      # Access history & privileged audit logging
+│       └── fhir/                       # Limited FHIR R4 Patient & MedicationRequest export endpoints
+├── alembic/                            # Database schema migration scripts
+├── tests/                              # Pytest unit & integration test suites
+├── docs/                               # Setup, seeding & QA guides
+├── requirements.lock                   # Pinned Python dependencies
+└── pyproject.toml                      # Project & tool configuration
 ```
 
 ---
