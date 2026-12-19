@@ -25,7 +25,6 @@ def _approved_laboratories() -> Select[tuple[Organization]]:
             OrganizationMembership.status == "approved",
             ProfessionalProfile.role == "lab_staff",
             ProfessionalProfile.verification_status == "approved",
-            VerificationApplication.organization_id == Organization.id,
             VerificationApplication.role == "lab_staff",
             VerificationApplication.status == "approved",
             User.status == "active",
