@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_session
 from app.modules.identity.auth import get_current_user
+from app.modules.identity.authorization import require_role
 from app.modules.identity.models import User
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.operations import service
@@ -156,30 +157,15 @@ class SecurityPolicyUpdate(BaseModel):
     reason: str
 
 
-def _require_super_admin(actor: User) -> None:
-    roles = getattr(actor, "roles", None) or []
-    if getattr(actor, "role", None) != "super_admin" and "super_admin" not in roles:
-        raise HTTPException(status_code=403, detail="Super Admin access required.")
-
-
-def _load_policy() -> SecurityPolicyRead:
-    if _POLICY_FILE.exists():
-        try:
-            return SecurityPolicyRead(**json.loads(_POLICY_FILE.read_text(encoding="utf-8")))
-        except Exception:
-            pass
-    return SecurityPolicyRead()
-
-
 @router.get("/admin/security-policy", response_model=SecurityPolicyRead)
-async def get_security_policy(actor: Actor):
-    _require_super_admin(actor)
+async def get_security_policy(db: DB, actor: Actor):
+    await require_role(db, actor, "super_admin")
     return _load_policy()
 
 
 @router.patch("/admin/security-policy", response_model=SecurityPolicyRead)
-async def update_security_policy(payload: SecurityPolicyUpdate, actor: Actor):
-    _require_super_admin(actor)
+async def update_security_policy(payload: SecurityPolicyUpdate, db: DB, actor: Actor):
+    await require_role(db, actor, "super_admin")
     if not payload.reason.strip():
         raise HTTPException(status_code=422, detail="Reason is required.")
     state = SecurityPolicyRead(
