@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_session
 from app.modules.identity.auth import get_current_user
+from app.modules.identity.authorization import require_role
 from app.modules.identity.models import User
 from app.modules.identity.request_limits import require_authenticated_rate_limit
 from app.modules.operations import service
@@ -134,3 +135,52 @@ async def get_backups(
 ):
     queries(request, {"page", "page_size"})
     return await service.backups(db, actor, page, page_size)
+
+
+from pathlib import Path
+import json
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+_POLICY_FILE = Path(__file__).resolve().parent / "security_policy_state.json"
+
+
+class SecurityPolicyRead(BaseModel):
+    review_required: bool = True
+    security_alerts: bool = True
+    last_reason: str | None = None
+
+
+class SecurityPolicyUpdate(BaseModel):
+    review_required: bool
+    security_alerts: bool
+    reason: str
+
+
+def _load_policy() -> SecurityPolicyRead:
+    if _POLICY_FILE.exists():
+        try:
+            return SecurityPolicyRead(**json.loads(_POLICY_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return SecurityPolicyRead()
+
+
+@router.get("/admin/security-policy", response_model=SecurityPolicyRead)
+async def get_security_policy(db: DB, actor: Actor):
+    await require_role(db, actor, "super_admin")
+    return _load_policy()
+
+
+@router.patch("/admin/security-policy", response_model=SecurityPolicyRead)
+async def update_security_policy(payload: SecurityPolicyUpdate, db: DB, actor: Actor):
+    await require_role(db, actor, "super_admin")
+    if not payload.reason.strip():
+        raise HTTPException(status_code=422, detail="Reason is required.")
+    state = SecurityPolicyRead(
+        review_required=payload.review_required,
+        security_alerts=payload.security_alerts,
+        last_reason=payload.reason.strip(),
+    )
+    _POLICY_FILE.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+    return state
