@@ -157,7 +157,8 @@ class SecurityPolicyUpdate(BaseModel):
 
 
 def _require_super_admin(actor: User) -> None:
-    if getattr(actor, "role", None) != "super_admin":
+    roles = getattr(actor, "roles", None) or []
+    if getattr(actor, "role", None) != "super_admin" and "super_admin" not in roles:
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
 
