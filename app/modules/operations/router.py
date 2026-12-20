@@ -157,6 +157,15 @@ class SecurityPolicyUpdate(BaseModel):
     reason: str
 
 
+def _load_policy() -> SecurityPolicyRead:
+    if _POLICY_FILE.exists():
+        try:
+            return SecurityPolicyRead(**json.loads(_POLICY_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return SecurityPolicyRead()
+
+
 @router.get("/admin/security-policy", response_model=SecurityPolicyRead)
 async def get_security_policy(db: DB, actor: Actor):
     await require_role(db, actor, "super_admin")
